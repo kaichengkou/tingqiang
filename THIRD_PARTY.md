@@ -47,3 +47,8 @@
 ## v0.5 实时移调
 
 - **Signalsmith Stretch Web 1.3.2**：https://www.npmjs.com/package/signalsmith-stretch ，上游 https://github.com/Signalsmith-Audio/signalsmith-stretch ，MIT，Geraint Luff / Signalsmith Audio Ltd。固定 npm 版本的 JS／WASM／AudioWorklet 打包在 dist/vendor/signalsmith-stretch.mjs，许可见 licenses/signalsmith-stretch-MIT.txt 并随站点分发。使用实时输入模式，按报告延迟补偿画面；未修改上游库。
+
+## v0.9 导出 MP3、导入视频
+
+- **lamejs 1.2.1**：https://github.com/zhuker/lamejs ，LGPL-3.0，Alex Zhukov；是 LAME（https://lame.sourceforge.io ）的 JavaScript 移植。用于在本机把原声、人声、伴奏和「合成」编码成 MP3，以及把不能直接复制声音的视频（WebM、MKV 等）转成 MP3。文件 `dist/vendor/lame.all.js` 取自 npm 包 lamejs-1.2.1.tgz（SHA-1 0f92d38729213f106d4a19ded20821da7e89c8e4，与 npm 公布的校验值一致），原样未改：530,087 字节，SHA-256 026bd88846040f357a937cd85821a48492a362eff0812cda734f23fca55fea3b。它是独立文件，由 `dist/mp3-worker.js` 在后台线程加载，没有合并、压缩或修改，可以整体替换；去掉它以后 WAV 导出照常可用。许可说明见 `licenses/lamejs-LGPL-3.0.txt`（含 LGPL-3.0 全文和 lamejs 自带的 LAME 说明），LGPL-3.0 所依据的 GPL-3.0 全文见 `licenses/GPL-3.0.txt`，两者随程序在 `dist/licenses/` 分发。两份许可全文取自 Electron 45.2.1 自带的 LICENSES.chromium.html。
+- 从视频中取出声音由本项目自己实现（`dist/lib/media-extract.mjs`）：按 ISO/IEC 14496-12 读取 MP4／MOV 的索引，把 AAC 数据包原样复制到新的 .m4a，未使用第三方代码。

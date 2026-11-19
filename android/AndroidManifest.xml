@@ -47,12 +47,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 用「听腔」打开 a recording from a file manager or a chat app. -->
+            <!-- 用「听腔」打开 a recording or a video from a file manager or a chat app; of a video only the sound is kept. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
                 <data android:mimeType="audio/*" />
+                <data android:mimeType="video/*" />
             </intent-filter>
             <!-- Practice packages and lyrics have no registered type, so they are recognised by name. Android's
                  pattern matching stops at the first dot, hence one pattern per number of dots before the extension. -->
@@ -75,6 +76,7 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/*" />
+                <data android:mimeType="video/*" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>

@@ -44,7 +44,7 @@ export class Studio {
   snapshot() {
     const value = id => this.$(id).value;
     return {schema: 1, id: this.s.projectId, title: this.s.title, filename: this.s.file?.name, duration: this.s.duration, waveform: this.s.waveform,
-      updatedAt: Date.now(), hasVocals: !!this.s.tracks.vocals, demo: this.s.demo,
+      updatedAt: Date.now(), hasVocals: !!this.s.tracks.vocals, demo: this.s.demo, fromVideo: !!this.s.fromVideo,
       position: this.mediaTime().currentTime, mode: this.s.mode, analysis: this.s.analysis, analysisSource: this.s.analysisSource,
       beats: this.s.beats, yRange: this.s.yRange, lyrics: this.s.lyrics, lyricOffset: this.s.lyricOffset, pronOverrides: this.s.pronOverrides,
       loopA: this.s.loopA, loopB: this.s.loopB, looping: this.s.looping, selectedLine: this.s.selectedLine,
@@ -111,7 +111,7 @@ export class Studio {
             await this.beforeNew(); this.restoring = true; this.api.resetRecording();
             Object.assign(this.s, {file: null, title: '', duration: 0, waveform: []});
             this.$('filename').textContent = '导入唱段，开始练习'; this.$('filemeta').textContent = ''; this.$('duration').textContent = '00:00';
-            this.$('chart-empty').querySelector('strong').textContent = '导入一段京剧录音'; this.$('chart-empty').querySelector('p').textContent = '或先试试合成示范'; this.$('demo-button').hidden = false;
+            this.$('chart-empty').querySelector('strong').textContent = '导入一段京剧录音或视频'; this.$('chart-empty').querySelector('p').textContent = '或先试试合成示范'; this.$('demo-button').hidden = false;
             try { localStorage.removeItem('tingqiang-last-project'); } catch {}
             this.restoring = false; this.api.readyButtons();
           }
@@ -140,7 +140,7 @@ export class Studio {
         analysisSource: project.analysisSource || 'original', beats: project.beats, yRange: project.yRange || [48, 84],
         lyrics: project.lyrics || [], lyricOffset: project.lyricOffset || 0, pronOverrides: project.pronOverrides || {},
         loopA: project.loopA ?? null, loopB: project.loopB ?? null, looping: !!project.looping, selectedLine: project.selectedLine ?? -1,
-        takes: project.takes || [], activeTakeId: project.activeTakeId || null, transpose: clamp(Number(project.ui?.transpose) || 0, -6, 6)});
+        takes: project.takes || [], activeTakeId: project.activeTakeId || null, transpose: clamp(Number(project.ui?.transpose) || 0, -6, 6), fromVideo: !!project.fromVideo});
       this.savedAnalyses = new Map(store.projectAnalyses(this.s).map(({kind, analysis}) => [kind, analysis]));
       for (const track of tracks) if (track) this.api.installTrack(track.kind, track.blob);
       const ui = project.ui || {}, set = (key, value) => { if (value !== undefined && [...this.$(key).options].some(o => o.value === String(value))) this.$(key).value = value; };
@@ -151,7 +151,7 @@ export class Studio {
       this.$('analysis-source').value = this.s.analysisSource === 'vocals' && this.s.tracks.vocals ? 'vocals' : 'original';
       this.s.waveform = overview.waveform; this.audio.src = this.s.tracks.original.url;
       this.audio.playbackRate = Number(this.$('rate').value); this.audio.preservesPitch = true;
-      this.$('filename').textContent = this.s.title; this.$('filemeta').textContent = formatTime(this.s.duration); this.$('current-recording').hidden = false;
+      this.$('filename').textContent = this.s.title; this.$('filemeta').textContent = `${formatTime(this.s.duration)}${this.s.fromVideo ? ' · 从视频提取' : ''}`; this.$('current-recording').hidden = false;
       this.$('duration').textContent = formatTime(this.s.duration);
       this.$('curve-source').textContent = this.s.analysisSource === 'vocals' ? '人声分析' : '原录音分析';
       this.$('chart-empty').hidden = !!this.s.analysis?.points.some(p => p.hz);
@@ -591,7 +591,8 @@ export class Studio {
       let peak = 0;
       for (const channel of channels) for (let i = 0; i < channel.length; i++) peak = Math.max(peak, Math.abs(channel[i]));
       if (peak > 0.98) for (const channel of channels) for (let i = 0; i < channel.length; i++) channel[i] *= 0.98 / peak;
-      this.download(new Blob([encodeWav(channels, sampleRate)], {type: 'audio/wav'}), `${this.s.title}-${take.title}-合成.wav`);
+      button.textContent = '正在保存…';
+      await this.api.savePcm(channels, sampleRate, `${take.title}-合成`);
     } catch (error) { this.api.toast(`合成失败：${error.message}`); }
     finally { button.disabled = false; button.textContent = '下载合成'; }
   }
@@ -643,7 +644,13 @@ export class Studio {
     this.$('auto-align').onclick = () => this.autoAlign(); this.$('download-mix').onclick = () => this.downloadMix();
     this.$('voice-gain').oninput = () => { if (!this.take) return; this.take.voiceGain = clamp(Number(this.$('voice-gain').value) || 0, 0, 4); if (this.s.takeGain) this.s.takeGain.gain.value = this.take.voiceGain; this.changed(); };
     this.$('import-take').onclick = () => this.$('take-input').click();
-    this.$('take-input').onchange = event => { const file = event.target.files[0]; event.target.value = ''; if (file) this.addTake(file); };
+    this.$('take-input').onchange = async event => {
+      const file = event.target.files[0]; event.target.value = '';
+      if (!file) return;
+      if (!this.api.isVideoFile(file)) return this.addTake(file);
+      this.$('take-status').textContent = '正在从视频中提取声音…';
+      try { await this.addTake(await this.api.soundOf(file)); } catch (error) { this.$('take-status').textContent = `无法读取视频：${error.message}`; this.api.toast(error.message); }
+    };
     this.$('take-select').onchange = () => this.activateTake(this.$('take-select').value).catch(error => this.api.toast(error.message));
     this.$('listen-reference').onclick = () => this.listen('reference'); this.$('listen-take').onclick = () => this.listen('take'); this.$('listen-mix').onclick = () => this.listen('mix');
     this.$('take-show').onchange = () => this.update();

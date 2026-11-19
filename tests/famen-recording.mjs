@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {practiceCurve} from '../dist/lib/practice-curve.mjs';
+import {skipGuide} from './harness.mjs';
 
 const file = process.argv[2];
 if (!file) throw new Error('Pass the original supplied Famen Temple MP3 as an argument.');
@@ -18,6 +19,7 @@ const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH
 try {
   const page = await browser.newPage({viewport: {width: 1440, height: 1100}});
   const errors = []; page.on('pageerror', e => errors.push(e.message));
+  await page.addInitScript(skipGuide);
   await page.addInitScript(() => {
     const Native = window.Worker;
     window.Worker = class extends Native {

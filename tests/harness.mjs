@@ -9,6 +9,11 @@ import {join} from 'node:path';
 
 const exe = process.env.TINGQIANG_TEST_EXE;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+/** Every test profile is a first run, where the guide would cover the page; a test of the guide itself opens #guide. */
+export const skipGuide = () => { try { if (location.hash !== '#guide') localStorage.setItem('tingqiang-guide', '1'); } catch { /* No storage yet: about:blank. */ } };
+export async function closeGuide(page) {
+  await page.evaluate(() => { localStorage.setItem('tingqiang-guide', '1'); document.getElementById('guide-dialog')?.close(); });
+}
 const freePort = () => new Promise(resolve => { const server = createServer().listen(0, '127.0.0.1', () => { const {port} = server.address(); server.close(() => resolve(port)); }); });
 const artifactFolders = () => new Set(readdirSync(tmpdir()).filter(name => name.startsWith('playwright-artifacts-')));
 
@@ -28,6 +33,10 @@ export async function launchClient({args = [], profile = mkdtempSync(join(tmpdir
   const context = browser.contexts()[0];
   const page = context.pages()[0] || await context.waitForEvent('page');
   await page.waitForLoadState('load');
+  await context.addInitScript(skipGuide);
+  // The window opened before the script above existed; its guide waits for the last practice to load first.
+  await page.waitForFunction(() => document.getElementById('guide-dialog')?.open || localStorage.getItem('tingqiang-guide') !== null, null, {timeout: 20000}).catch(() => {});
+  await closeGuide(page).catch(() => {});
   // Saves go to Playwright's folder instead of the native dialog, which nothing here can answer.
   const artifacts = [...artifactFolders()].find(name => !known.has(name));
   const session = await browser.newBrowserCDPSession();
@@ -49,7 +58,12 @@ export async function launchClient({args = [], profile = mkdtempSync(join(tmpdir
 
 export const chromium = {
   async launch(options = {}) {
-    if (!exe) return playwright.launch(options);
+    if (!exe) {
+      const browser = await playwright.launch(options), newPage = browser.newPage.bind(browser), newContext = browser.newContext.bind(browser);
+      browser.newPage = async (...args) => { const page = await newPage(...args); await page.addInitScript(skipGuide); return page; };
+      browser.newContext = async (...args) => { const context = await newContext(...args); await context.addInitScript(skipGuide); return context; };
+      return browser;
+    }
     const running = [], args = (options.args || []).filter(arg => arg !== '--no-sandbox');
     const start = async ({viewport} = {}) => {
       const client = await launchClient({args}); running.push(client);

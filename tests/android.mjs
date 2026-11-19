@@ -54,6 +54,9 @@ async function attach() {
   const page = await webview.page();
   await page.waitForLoadState('load');
   await page.waitForFunction(() => document.documentElement.classList.contains('android'), null, {timeout: 20000});
+  // A cleared app is a first run: once the last practice has had its chance to load, the guide covers the page.
+  await page.waitForFunction(() => document.getElementById('guide-dialog')?.open || localStorage.getItem('tingqiang-guide') !== null, null, {timeout: 20000}).catch(() => {});
+  await page.evaluate(() => { localStorage.setItem('tingqiang-guide', '1'); document.getElementById('guide-dialog')?.close(); });
   return page;
 }
 async function openApp({clear = false} = {}) {

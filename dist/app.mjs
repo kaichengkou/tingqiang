@@ -6,11 +6,14 @@ import {firstVocalTime} from './lib/vocal-start.mjs';
 import {lyricCues, firstLyricTime} from './lib/lyric-timeline.mjs';
 import {annotateLine} from './lib/pronunciation.mjs?v=0.4.1';
 import {browserSeparationAllowed} from './lib/limits.mjs';
-import {Studio} from './lib/studio.mjs?v=0.8';
+import {Studio} from './lib/studio.mjs?v=0.9';
 import {PitchOutput} from './lib/pitch-output.mjs';
 import {PitchPool, poolSize} from './lib/pitch-pool.mjs';
 import {transposeHz, takeToReference, referenceToTake} from './lib/training.mjs';
 import {platform, shell} from './lib/shell.mjs';
+import {isVideoFile, extractSound, NoSoundError} from './lib/media-extract.mjs';
+import {FORMATS, convertTrack, encodeMp3, fileName} from './lib/audio-export.mjs';
+import {createGuide, guideSeen, markGuideSeen} from './lib/guide.mjs';
 
 const $ = id => document.getElementById(id);
 // In either app the model ships with it and nothing reaches a server; data-desktop holds the wording for both apps,
@@ -34,7 +37,7 @@ const state = {
   beats: null, tapTimes: [], backend: '', service: false, separation: null,
   dictionary: null, notes: [], pronOverrides: {}, lyricNodes: [], captionWords: [], cues: [], activeWord: -2,
   subtitlesVisible: true, frameTime: 0, syncShiftMs: 0, autoSync: true, outputDelay: 0,
-  playbackContext: null, playbackSource: null, detectedStart: null, analysisSource: '',
+  playbackContext: null, playbackSource: null, detectedStart: null, analysisSource: '', fromVideo: false, exporting: null, extracting: false,
 };
 let dirty = true, lastPaint = -1, toastTimer, stemKind, drag = null, hoverT = null, studio;
 const modeNames = {original: '原声', vocals: '人声', accompaniment: '伴奏'};
@@ -75,6 +78,10 @@ function readyButtons() {
   updateVocalStart();
   $('stem-hint').textContent = state.demo ? '合成示范自带独立声部，可直接切换。' : state.tracks.vocals ? '人声已就绪。切换声部保持播放位置。' : '分离或导入分轨后，可切换人声与伴奏。';
   $('stem-status').textContent = `${state.tracks.vocals ? '人声已就绪' : '未导入人声'} · ${state.tracks.accompaniment ? '伴奏已就绪' : '未导入伴奏'}`;
+  $('export-button').disabled = !state.tracks.original || !!state.loading;
+  $('save-sound').hidden = !state.fromVideo || !state.tracks.original;
+  $('save-sound').disabled = !!state.exporting || !!state.loading;
+  updateExportDialog();
   studio?.update();
 }
 function updatePlayIcon() {
@@ -111,6 +118,39 @@ function waveformFor(samples) {
   const peak = Math.max(...out, 0.001);
   return out.map(v => v / peak);
 }
+/** One or two channels at the given rate, copied out of the decoder's buffer so that can be let go. */
+async function decodeChannels(blob, sampleRate = 44100) {
+  let buffer = await decodeAt(blob, sampleRate);
+  if (buffer.numberOfChannels > 2) {
+    const context = new OfflineAudioContext(2, buffer.length, sampleRate);
+    const source = context.createBufferSource(); source.buffer = buffer; source.connect(context.destination); source.start();
+    buffer = await context.startRendering();
+  }
+  return {channels: Array.from({length: Math.min(2, buffer.numberOfChannels)}, (_, channel) => buffer.getChannelData(channel).slice()), sampleRate};
+}
+const megabytes = bytes => (bytes / 1024 / 1024).toFixed(1);
+function readError(error, video) {
+  if (error.name === 'EncodingError') return video ? '这个视频的声音格式暂不支持。可以先转成 MP4（AAC 声音）再导入。' : '这种音频格式暂不支持，请换成 MP3、M4A 或 WAV。';
+  return error.message;
+}
+// The video file itself is never kept: only its sound becomes the recording.
+const AUDIO_LIMIT = 150 * 1024 * 1024, VIDEO_LIMIT = 4 * 1024 ** 3;
+// Formats that cannot be copied are decoded whole, and a phone's WebView has far less memory for that than a computer.
+const DECODE_LIMIT = (platform === 'windows' ? 600 : 200) * 1024 * 1024, DECODE_SECONDS = platform === 'android' ? 600 : 1800;
+/** The sound of a video as an audio File: copied out when the container allows (lib/media-extract.mjs), else decoded and saved as MP3. */
+async function soundOf(video, title, progress = () => {}) {
+  try {
+    const copied = await extractSound(video, `${title}.m4a`);
+    if (copied) return {file: copied, ...await audioOverview(copied)};
+  } catch (error) { if (error instanceof NoSoundError) throw error; }
+  // WebM, MKV, fragmented MP4 and less common codecs.
+  if (video.size > DECODE_LIMIT) throw new Error(`这种格式的视频要整个读进内存才能取出声音，这个文件太大（${megabytes(video.size)} MB）。请先转成 MP4 再导入。`);
+  const {duration} = await audioOverview(video);
+  if (duration > DECODE_SECONDS) throw new Error(`这种格式的视频最长 ${DECODE_SECONDS / 60} 分钟；MP4 视频不受这个限制。`);
+  const blob = await encodeMp3(await decodeChannels(video), 192, {onProgress: progress});
+  const file = new File([blob], `${title}.mp3`, {type: 'audio/mpeg'});
+  return {file, ...await audioOverview(file)};
+}
 async function cancelSeparation() {
   const pending = state.separation;
   if (!pending) return;
@@ -123,7 +163,7 @@ function resetRecording() {
   studio?.reset();
   cancelAnalysis(); cancelSeparation(); audio.pause(); audio.removeAttribute('src'); audio.load(); revokeTracks();
   state.analysis = null; state.preview = null; state.displayAnalysis = null; state.curveRuns = []; state.beats = null; state.lyrics = []; state.lyricOffset = 0; state.lyricActive = -2;
-  state.detectedStart = null; state.analysisSource = ''; state.pronOverrides = {}; state.frameTime = 0;
+  state.detectedStart = null; state.analysisSource = ''; state.pronOverrides = {}; state.frameTime = 0; state.fromVideo = false;
   state.mode = 'original'; state.loopA = state.loopB = null; state.looping = false; state.tapTimes = [];
   state.yRange = [48, 84]; hoverT = null; $('chart-tooltip').hidden = true;
   $('curve-source').textContent = '等待分析'; $('chart-empty').hidden = false;
@@ -137,27 +177,32 @@ function resetRecording() {
   updateLoop(); updateBeats(); renderLyrics(); dirty = true;
 }
 async function loadRecording(file) {
-  if (state.loading) return;
-  if (!file || file.size > 150 * 1024 * 1024) return toast('请选择小于 150 MB 的音频文件。');
+  if (state.loading || !file) return;
+  const video = isVideoFile(file);
+  if (file.size > (video ? VIDEO_LIMIT : AUDIO_LIMIT)) return toast(video ? '请选择小于 4 GB 的视频。' : '请选择小于 150 MB 的音频文件。');
   const generation = ++state.generation;
   let loaded = false;
-  state.loading = true; cancelAnalysis(); readyButtons(); status('正在读取录音…');
+  state.loading = true; state.extracting = video; cancelAnalysis(); readyButtons(); status(video ? '正在从视频中提取声音…' : '正在读取录音…');
   try {
-    const {duration, waveform} = await audioOverview(file);
+    const title = file.name.replace(/\.[^.]+$/, '');
+    const {file: sound, duration, waveform} = video
+      ? await soundOf(file, title, value => { if (generation === state.generation) status(`正在从视频中提取声音… ${Math.round(value * 100)}%`); })
+      : {file, ...await audioOverview(file)};
     if (duration > 1800) throw new Error('初版请使用 30 分钟以内的唱段，便于放大练习。');
     if (duration < 0.2) throw new Error('这段音频太短，请选择至少 0.2 秒的录音。');
     if (generation !== state.generation) return;
     await studio.beforeNew();
     resetRecording();
-    state.file = file; state.title = file.name.replace(/\.[^.]+$/, ''); state.duration = duration; state.demo = false;
-    installTrack('original', file); state.waveform = waveform; audio.src = state.tracks.original.url;
+    state.file = sound; state.title = title; state.duration = duration; state.demo = false; state.fromVideo = video;
+    installTrack('original', sound); state.waveform = waveform; audio.src = state.tracks.original.url;
     $('filename').textContent = state.title; $('filename').title = file.name;
-    $('filemeta').textContent = `${formatTime(duration)} · ${(file.size / 1024 / 1024).toFixed(1)} MB`;
+    $('filemeta').textContent = video ? `${formatTime(duration)} · 从视频提取 · ${megabytes(sound.size)} MB` : `${formatTime(duration)} · ${megabytes(file.size)} MB`;
     $('current-recording').hidden = false; $('duration').textContent = formatTime(duration);
-    status('录音已就绪');
+    status(video ? '已从视频中提取声音' : '录音已就绪');
     studio.newProject(); loaded = true;
-  } catch (error) { status('读取失败，可换一个文件重试。'); toast(`无法读取录音：${error.message}`); }
-  finally { if (generation === state.generation) { state.loading = false; readyButtons(); dirty = true; } }
+    if (video) toast('已从视频中提取声音。要单独保存，点「存成 MP3」。');
+  } catch (error) { status('读取失败，可换一个文件重试。'); toast(`无法读取${video ? '视频' : '录音'}：${readError(error, video)}`, 6500); }
+  finally { if (generation === state.generation) { state.loading = false; state.extracting = false; readyButtons(); dirty = true; } }
   // Start straight away: the recording stays playable while the curve fills in.
   if (loaded && generation === state.generation) analyze();
 }
@@ -540,7 +585,7 @@ function hover(event) {
   const box = $('chart-tooltip'), rect = $('pitch-chart').getBoundingClientRect();
   box.textContent = `${formatTime(hoverT, true)}  ${label}`; box.hidden = false;
   box.style.left = `${clamp(event.clientX - rect.left + 12, 8, rect.width - 170)}px`;
-  box.style.top = `${clamp(event.clientY - rect.top - 35, 5, rect.height - 35)}px`;
+  box.style.top = `${clamp(event.clientY - rect.top - (event.pointerType === 'touch' ? 78 : 35), 5, rect.height - 35)}px`;
   $('hover-note').textContent = label;
 }
 function renderLyrics() {
@@ -874,7 +919,7 @@ async function separateInBrowser() {
     $('browser-separation-status').textContent = '分离完成。人声与伴奏已就绪，可切换原声对照。';
     $('separation-note').textContent = '已减弱伴奏';
     $('settings-dialog').close(); await switchMode('vocals');
-    toast('人声已就绪，正在更新唱腔曲线。'); await analyze();
+    toast('人声和伴奏已分开，可以点「导出」保存。正在更新唱腔曲线。', 5500); await analyze();
   } catch (error) {
     if (generation === state.generation && (!state.separation || state.separation === pending)) {
       const message = error.name === 'AbortError' ? '分离已取消，原录音仍可使用。' : `分离未完成：${error.message}`;
@@ -891,9 +936,52 @@ async function separateInBrowser() {
   }
 }
 
+// ----- Export -----
+const exportNames = {original: '原声', vocals: '人声', accompaniment: '伴奏'};
+function exportFormat() { return FORMATS[$('export-format').value] ? $('export-format').value : 'mp3-192'; }
+function updateExportDialog() {
+  const busy = !!state.exporting;
+  document.querySelectorAll('[data-export]').forEach(button => {
+    const kind = button.dataset.export, available = !!state.tracks[kind];
+    // Stems are about to be replaced while separating; a recording needs the processor to itself.
+    button.disabled = !available || busy || !!state.loading || !!state.capture || (kind !== 'original' && !!state.separation);
+    button.closest('.export-row').classList.toggle('unavailable', !available);
+  });
+  $('export-stems-missing').hidden = !state.tracks.original || !!(state.tracks.vocals && state.tracks.accompaniment);
+  $('export-separate').disabled = !!state.separation || !!state.loading;
+  $('export-original-note').textContent = state.fromVideo ? '从视频中提取的声音' : state.demo ? '合成示范' : '导入的录音';
+  $('export-busy').hidden = !busy;
+  $('export-format').disabled = busy;
+}
+/** Saves one track in the chosen format; the dialog shows how far it is and can cancel. */
+async function exportTrack(kind, {format = exportFormat(), suffix = exportNames[kind]} = {}) {
+  const track = state.tracks[kind];
+  if (!track || state.exporting) return;
+  const job = {controller: new AbortController(), name: `${exportNames[kind]}${FORMATS[format].ext === 'wav' ? ' WAV' : ' MP3'}`};
+  state.exporting = job; readyButtons();
+  const report = (value, text) => { if (state.exporting === job) { $('export-progress').value = value; $('export-status').textContent = text; } };
+  report(0, `正在准备${job.name}…`);
+  try {
+    const blob = await convertTrack(track.blob, format, {decode: decodeChannels, signal: job.controller.signal,
+      onProgress: value => report(value, `正在编码${job.name}… ${Math.round(value * 100)}%`)});
+    if (state.exporting !== job || job.controller.signal.aborted) return;
+    report(1, `${job.name}已准备好`);
+    await studio.download(blob, fileName(state.title, suffix, FORMATS[format].ext));
+    if (platform !== 'android') toast(`${job.name}已导出`);
+  } catch (error) { if (error.name !== 'AbortError') toast(`导出失败：${error.message}`, 6500); }
+  finally { if (state.exporting === job) state.exporting = null; readyButtons(); }
+}
+/** The rendered 合成 of a take, saved in the chosen format. */
+async function savePcm(channels, sampleRate, suffix) {
+  const format = exportFormat(), {ext, kbps} = FORMATS[format];
+  const blob = ext === 'wav' ? new Blob([encodeWav(channels, sampleRate)], {type: 'audio/wav'}) : await encodeMp3({channels: channels.map(channel => channel.slice()), sampleRate}, kbps);
+  return studio.download(blob, fileName(state.title, suffix, ext));
+}
+
 studio = new Studio({state, audio, $, pool, analyze, decodeAt, audioOverview, installTrack, resetRecording, monoSamples,
   updateCurve, updateBeats, updateLoop, updatePlayIcon, renderLyrics, readyButtons, seek, startPlayback,
-  switchMode, ensureAudioGraph, firstVocalTime, toast, status, invalidate: () => { dirty = true; }});
+  switchMode, ensureAudioGraph, firstVocalTime, toast, status, savePcm, soundOf: async file => (await soundOf(file, file.name.replace(/\.[^.]+$/, ''))).file,
+  isVideoFile, invalidate: () => { dirty = true; }});
 
 // Interface events.
 $('import-audio').onclick = () => $('audio-input').click();
@@ -909,6 +997,16 @@ function openFile(file) {
 window.addEventListener('dragover', event => event.preventDefault());
 window.addEventListener('drop', event => { event.preventDefault(); $('import-audio').classList.remove('dragging'); if (event.dataTransfer.files[0]) openFile(event.dataTransfer.files[0]); });
 $('analyze-button').onclick = analyze; $('play-button').onclick = togglePlay;
+$('export-button').onclick = () => { updateExportDialog(); $('export-dialog').showModal(); };
+document.querySelectorAll('[data-export]').forEach(button => button.onclick = () => exportTrack(button.dataset.export));
+$('export-cancel').onclick = () => { state.exporting?.controller.abort(); state.exporting = null; readyButtons(); };
+$('export-separate').onclick = () => { $('export-dialog').close(); separateInBrowser(); };
+// The quick way to keep a video's sound: the dialog opens on it, so the progress and a cancel are in view.
+$('save-sound').onclick = () => {
+  updateExportDialog(); $('export-dialog').showModal();
+  exportTrack('original', {format: exportFormat().startsWith('mp3') ? exportFormat() : 'mp3-192', suffix: ''});
+};
+$('export-format').onchange = () => { try { localStorage.setItem('tingqiang-export-format', $('export-format').value); } catch {} };
 $('jump-vocal').onclick = playFromFirstLine;
 $('toggle-subtitles').onclick = () => { state.subtitlesVisible = !state.subtitlesVisible; applySubtitleVisibility(); try { localStorage.setItem('tingqiang-subtitles', String(state.subtitlesVisible)); } catch {} };
 $('save-pronunciation').onclick = savePronunciation;
@@ -934,25 +1032,59 @@ $('zoom').onchange = () => { dirty = true; };
 $('show-beats').onchange = () => dirty = true;
 $('curve-profile').onchange = updateCurve;
 $('connect-gaps').onchange = updateCurve;
-$('overview').onpointerdown = event => { if (state.capture) return; studio.stopPractice(); const rect = $('overview').getBoundingClientRect(); seek((event.clientX - rect.left) / rect.width * state.duration); studio.changed(); };
-$('pitch-chart').onpointerdown = event => { if (!state.tracks.original || state.capture) return; studio.stopPractice(); state.selectedLine = -1; const frozenView = view(); drag = {start: timeAt(event), x: event.clientX, moved: false, a: state.loopA, b: state.loopB, looping: state.looping, view: frozenView}; $('pitch-chart').setPointerCapture(event.pointerId); };
+// The overview follows a finger or the mouse held down, so the place can be found by sliding instead of guessing a tap.
+let scrubbing = false;
+const scrub = event => { const rect = $('overview').getBoundingClientRect(); seek(clamp((event.clientX - rect.left) / rect.width, 0, 1) * state.duration); };
+$('overview').onpointerdown = event => { if (state.capture || !state.tracks.original) return; studio.stopPractice(); scrubbing = true; $('overview').setPointerCapture(event.pointerId); scrub(event); };
+$('overview').onpointermove = event => { if (scrubbing) scrub(event); };
+$('overview').onpointerup = $('overview').onpointercancel = () => { if (scrubbing) { scrubbing = false; studio.changed(); } };
+// On the curve one finger taps to seek and slides sideways to select; two fingers spread or pinch the time window.
+const ZOOMS = [4, 8, 16, 32], fingers = new Map();
+let pinch = null;
+const spread = () => { const [a, b] = [...fingers.values()]; return Math.max(24, Math.hypot(a.x - b.x, a.y - b.y)); };
+function abandonDrag() { if (drag) { state.loopA = drag.a; state.loopB = drag.b; state.looping = drag.looping; drag = null; updateLoop(); } }
+$('pitch-chart').onpointerdown = event => {
+  if (event.pointerType === 'touch') {
+    fingers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+    if (fingers.size >= 2) {
+      abandonDrag(); hoverT = null; $('chart-tooltip').hidden = true;
+      if (fingers.size === 2) { pinch = {spread: spread(), zoom: Number($('zoom').value)}; $('pitch-chart').setPointerCapture(event.pointerId); }
+      return;
+    }
+  }
+  if (pinch || !state.tracks.original || state.capture) return;
+  studio.stopPractice(); state.selectedLine = -1; const frozenView = view(); drag = {start: timeAt(event), x: event.clientX, moved: false, a: state.loopA, b: state.loopB, looping: state.looping, view: frozenView}; $('pitch-chart').setPointerCapture(event.pointerId);
+};
 $('pitch-chart').onpointermove = event => {
+  if (fingers.has(event.pointerId)) fingers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+  if (pinch) {
+    if (fingers.size !== 2) return;
+    const wanted = pinch.zoom * pinch.spread / spread();
+    const zoom = ZOOMS.reduce((best, z) => Math.abs(Math.log(z / wanted)) < Math.abs(Math.log(best / wanted)) ? z : best);
+    if (String(zoom) !== $('zoom').value) { $('zoom').value = zoom; $('zoom').dispatchEvent(new Event('change', {bubbles: true})); }
+    return;
+  }
   if (drag && (Math.abs(event.clientX - drag.x) > 5 || drag.moved)) { drag.moved = true; const end = timeAt(event); state.loopA = Math.min(drag.start, end); state.loopB = Math.max(drag.start, end); updateLoop(); }
   hover(event);
 };
 $('pitch-chart').onpointerup = event => {
+  fingers.delete(event.pointerId);
+  if (pinch) { if (!fingers.size) pinch = null; return; }
   if (!drag) return;
   if (drag.moved && state.loopB - state.loopA >= 0.15) { state.looping = true; seek(state.loopA); updateLoop(); }
   else { state.loopA = drag.a; state.loopB = drag.b; state.looping = drag.looping; seek(timeAt(event)); updateLoop(); }
   drag = null;
 };
-$('pitch-chart').onpointercancel = () => { if (drag) { state.loopA = drag.a; state.loopB = drag.b; state.looping = drag.looping; drag = null; updateLoop(); } };
+$('pitch-chart').onpointercancel = event => { fingers.delete(event.pointerId); if (!fingers.size) pinch = null; abandonDrag(); };
+// A long press would otherwise bring up the phone's menu for the picture.
+$('chart-wrap').addEventListener('contextmenu', event => { if (matchMedia('(pointer: coarse)').matches) event.preventDefault(); });
 $('pitch-chart').onpointerleave = () => { hoverT = null; $('chart-tooltip').hidden = true; $('hover-note').textContent = '拖动选段 · 点击定位'; dirty = true; };
 $('demo-button').onclick = loadDemo;
 $('import-lyrics').onclick = () => $('lyrics-input').click();
 $('lyrics-input').onchange = event => { const file = event.target.files[0]; event.target.value = ''; if (file) importLyrics(file); };
 for (const id of ['settings-button', 'source-button']) $(id).onclick = () => $('settings-dialog').showModal();
 $('help-button').onclick = () => $('help-dialog').showModal();
+$('guide-again').onclick = () => { $('help-dialog').close(); guide.open(); };
 document.querySelectorAll('.close-dialog').forEach(button => button.onclick = () => button.closest('dialog').close());
 document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } }));
 $('import-vocals').onclick = () => { stemKind = 'vocals'; $('stem-input').click(); };
@@ -1013,13 +1145,36 @@ try {
   state.syncShiftMs = clamp(Number(preferences.shiftMs) || 0, -1000, 1000); state.autoSync = preferences.auto !== false;
   state.subtitlesVisible = localStorage.getItem('tingqiang-subtitles') !== 'false';
 } catch {}
+try { const format = localStorage.getItem('tingqiang-export-format'); if (FORMATS[format]) $('export-format').value = format; } catch {}
+// On a phone the play bar floats over the bottom of the page; the page and the toasts keep clear of it.
+const dock = document.querySelector('.transport');
+const measureDock = () => document.documentElement.style.setProperty('--dock', `${getComputedStyle(dock).position === 'fixed' ? dock.offsetHeight + 10 : 0}px`);
+new ResizeObserver(measureDock).observe(dock); window.addEventListener('resize', measureDock);
+// Safari shows :active, the only press feedback on a touch screen, only to pages that listen for touches.
+document.addEventListener('touchstart', () => {}, {passive: true});
 readyButtons(); applySubtitleVisibility(); renderSubtitle(-1); animate(); loadDictionary();
+const touchScreen = matchMedia('(pointer: coarse)').matches;
+const guide = createGuide({dialog: $('guide-dialog'), onDemo: {available: () => !state.tracks.original && !state.loading, run: loadDemo}, steps: [
+  {target: '#import-audio', title: '导入唱段', text: '选一段京剧录音，也可以直接选视频，声音会自动提取出来。'},
+  {target: '#chart-wrap', title: '看唱腔曲线', text: touchScreen ? '红线是原唱的音高走向。点一下跳到那里；手指横着划过曲线，选一段反复听；两指张开、捏合，调整看几秒。' : '红线是原唱的音高走向。点一下跳到那里；按住横着拖，选一段反复听。'},
+  {target: '.chart-heading .chart-tools', title: '分开人声和伴奏', text: '点「减弱伴奏」，就能只听伴奏来跟唱。分好的人声、伴奏，点「导出」可以存成 MP3。'},
+  {target: '#singalong-button', title: '唱一遍，对照看', text: '戴上耳机，点一句唱词，再点「跟着伴奏唱」。唱完会出现蓝线，和红线一比，就知道哪里唱偏了。'},
+]});
 const restored = studio.init();
+let opening = 0;
 if (shell) shell.onOpenFile(async ({name, url}) => {
+  opening++;
   try { const file = new File([await (await fetch(url)).blob()], name); await restored; openFile(file); }
   catch (error) { toast(`无法打开 ${name}：${error.message}`); }
+  finally { opening--; }
 });
-else {
+// Someone who already has practice saved, or who started the app by opening a file with it, has found their way;
+// the guide stays in 「快捷使用」. The pause lets a file handed over at launch arrive first.
+restored.then(() => setTimeout(() => {
+  if (guideSeen()) return;
+  if (state.tracks.original || state.loading || opening) markGuideSeen(); else guide.open();
+}, 1200));
+if (!shell) {
   try { $('service-url').value = localStorage.getItem('tingqiang-backend') || ''; } catch {}
   connectService(true);
 }
@@ -1037,7 +1192,7 @@ if (platform === 'android') {
   // While something should carry on behind the lock screen, the phone keeps the app awake and its notification says what.
   let reported = '';
   setInterval(() => {
-    const processing = state.separation ? $('separation-note').textContent.replace(/（[^）]*）/g, '') || '正在减弱伴奏' : state.analysisRun ? '正在分析唱腔' : '';
+    const processing = state.separation ? $('separation-note').textContent.replace(/（[^）]*）/g, '') || '正在减弱伴奏' : state.exporting ? '正在导出音频' : state.extracting ? '正在从视频中提取声音' : state.analysisRun ? '正在分析唱腔' : '';
     const playing = state.capture ? '正在录音' : state.practice ? `逐句练习 · ${state.title}` : !audio.paused || !takeAudio.paused ? `正在播放 · ${state.title}` : '';
     const kind = processing ? 'processing' : playing ? 'playing' : '', text = processing || playing;
     if (`${kind}|${text}` !== reported) { reported = `${kind}|${text}`; shell.setBusy(kind, text); }
@@ -1045,6 +1200,6 @@ if (platform === 'android') {
   const {android, webview} = shell.info();
   if (android) document.querySelector('.version').textContent += ` · 安卓 ${android} · WebView ${String(webview).split('.')[0]}`;
 }
-window.addEventListener('beforeunload', event => { if (state.capture || state.separation) event.preventDefault(); });
+window.addEventListener('beforeunload', event => { if (state.capture || state.separation || state.exporting) event.preventDefault(); });
 // Release browser-only recordings when leaving; no audio is persisted by the frontend.
-window.addEventListener('pagehide', event => { cancelAnalysis(); cancelSeparation(); if (!event.persisted) { pool.dispose(); studio.dispose(); revokeTracks(); state.playbackContext?.close().catch(() => {}); } });
+window.addEventListener('pagehide', event => { cancelAnalysis(); cancelSeparation(); state.exporting?.controller.abort(); if (!event.persisted) { pool.dispose(); studio.dispose(); revokeTracks(); state.playbackContext?.close().catch(() => {}); } });

@@ -10,9 +10,10 @@ import {fileURLToPath} from 'node:url';
 const ORIGIN = 'tingqiang://app';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const webRoot = app.isPackaged ? join(process.resourcesPath, 'web') : join(here, 'web');
-const OPENABLE = new Set(['.tqproj', '.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.lrc']);
+// Videos too: the page takes their sound out and keeps only that.
+const OPENABLE = new Set(['.tqproj', '.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.lrc', '.mp4', '.m4v', '.mov', '.3gp', '.webm', '.mkv']);
 const TYPES = {
-  '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8',
 };
 const HEADERS = {
@@ -67,8 +68,8 @@ function flushOpenFiles() {
 }
 const openArguments = (argv, directory) => { for (const arg of argv) if (!arg.startsWith('-')) openFile(resolve(directory, arg)); };
 async function chooseFile() {
-  const {canceled, filePaths} = await dialog.showOpenDialog(win, {title: '打开录音或练习包', properties: ['openFile'], filters: [
-    {name: '录音和练习包', extensions: [...OPENABLE].filter(ext => ext !== '.lrc').map(ext => ext.slice(1))},
+  const {canceled, filePaths} = await dialog.showOpenDialog(win, {title: '打开录音、视频或练习包', properties: ['openFile'], filters: [
+    {name: '录音、视频和练习包', extensions: [...OPENABLE].filter(ext => ext !== '.lrc').map(ext => ext.slice(1))},
   ]});
   if (!canceled) openFile(filePaths[0]);
 }
@@ -115,7 +116,7 @@ function createWindow() {
 function installMenu() {
   const about = () => dialog.showMessageBox(win, {type: 'info', title: '关于听腔', message: `听腔 ${app.getVersion()}`, detail: `京剧唱腔练习。录音和练习只保存在这台电脑上。\n\nElectron ${process.versions.electron} · Chromium ${process.versions.chrome}`, buttons: ['好'], noLink: true});
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    {label: '文件', submenu: [{label: '打开录音或练习包…', accelerator: 'CmdOrCtrl+O', click: chooseFile}, {type: 'separator'}, {label: '退出', role: 'quit'}]},
+    {label: '文件', submenu: [{label: '打开录音、视频或练习包…', accelerator: 'CmdOrCtrl+O', click: chooseFile}, {type: 'separator'}, {label: '退出', role: 'quit'}]},
     {label: '编辑', submenu: [{label: '撤销', role: 'undo'}, {label: '重做', role: 'redo'}, {type: 'separator'}, {label: '剪切', role: 'cut'}, {label: '复制', role: 'copy'}, {label: '粘贴', role: 'paste'}, {label: '全选', role: 'selectAll'}]},
     {label: '视图', submenu: [{label: '放大', role: 'zoomIn', accelerator: 'CmdOrCtrl+='}, {label: '缩小', role: 'zoomOut'}, {label: '实际大小', role: 'resetZoom'}, {type: 'separator'}, {label: '全屏', role: 'togglefullscreen'}]},
     {label: '帮助', submenu: [

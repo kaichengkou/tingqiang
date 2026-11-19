@@ -35,7 +35,7 @@ function cleanProject(p) {
   const loopA = finite(p.loopA, 0, p.duration) ? p.loopA : null;
   const loopB = loopA !== null && finite(p.loopB, loopA + 0.15, p.duration) ? p.loopB : null;
   return {schema: 1, id: crypto.randomUUID(), title: p.title.slice(0, 180), filename: String(p.filename || '').slice(0, 220), duration: p.duration,
-    updatedAt: Date.now(), hasVocals: !!p.hasVocals, demo: !!p.demo, position: bounded(p.position, 0, p.duration),
+    updatedAt: Date.now(), hasVocals: !!p.hasVocals, demo: !!p.demo, fromVideo: !!p.fromVideo, position: bounded(p.position, 0, p.duration),
     mode: ['original', 'vocals', 'accompaniment'].includes(p.mode) ? p.mode : 'original', analysis: analysis(p.analysis, p.duration),
     analysisSource: p.analysisSource === 'vocals' ? 'vocals' : 'original', beats: p.beats && finite(p.beats.bpm, 20, 300) ? {bpm: p.beats.bpm, kind: p.beats.kind === 'manual' ? 'manual' : 'estimated', times: (p.beats.times || []).filter(t => finite(t, 0, p.duration)).slice(0, 20000)} : null,
     yRange: Array.isArray(p.yRange) && p.yRange.length === 2 && finite(p.yRange[0], 0, 120) && finite(p.yRange[1], p.yRange[0] + 1, 140) ? p.yRange : [48, 84],

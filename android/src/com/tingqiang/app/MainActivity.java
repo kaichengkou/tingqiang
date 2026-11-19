@@ -84,7 +84,9 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_MICROPHONE = 1, REQUEST_FILES = 2, REQUEST_SAVE = 3;
     private static final int PAPER = 0xFFF5F3ED;
     private static final long MAX_OPEN_BYTES = 1L << 31, IDLE_DELAY_MS = 5000;
-    private static final Set<String> OPENABLE = new HashSet<>(Arrays.asList(".tqproj", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".lrc"));
+    /** Videos too: the page takes their sound out and keeps only that. */
+    private static final Set<String> OPENABLE = new HashSet<>(Arrays.asList(".tqproj", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".lrc",
+        ".mp4", ".m4v", ".mov", ".3gp", ".webm", ".mkv"));
     private static final Map<String, String> HEADERS = new HashMap<>();
     static {
         HEADERS.put("Cache-Control", "no-cache");
@@ -367,23 +369,27 @@ public final class MainActivity extends Activity {
             if (fileCallback != null) fileCallback.onReceiveValue(null);
             fileCallback = callback;
             Intent intent = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
-            // Lyrics and practice packages have no type Android knows, so only recordings are filtered.
-            if (acceptsOnlyAudio(params.getAcceptTypes())) intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "application/ogg", "video/mp4", "video/webm"});
+            // Lyrics and practice packages have no type Android knows, so only recordings and videos are filtered.
+            String[] media = mediaTypes(params.getAcceptTypes());
+            if (media != null) intent.putExtra(Intent.EXTRA_MIME_TYPES, media);
             try { startActivityForResult(intent, REQUEST_FILES); }
             catch (ActivityNotFoundException e) { fileCallback = null; toast("这部手机上没有选择文件的应用。"); return false; }
             return true;
         }
     }
 
-    private static boolean acceptsOnlyAudio(String[] accept) {
-        boolean audio = false;
+    /** The picker's filter for an input that takes only recordings (and videos), or null to show every file. */
+    private static String[] mediaTypes(String[] accept) {
+        boolean audio = false, video = false;
         for (String entry : accept) for (String type : entry.split(",")) {
             String t = type.trim().toLowerCase(Locale.ROOT);
             if (t.isEmpty()) continue;
             if (t.startsWith("audio/") || Arrays.asList(".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".webm").contains(t)) audio = true;
-            else return false;
+            else if (t.startsWith("video/") || Arrays.asList(".mp4", ".m4v", ".mov", ".3gp", ".mkv").contains(t)) video = true;
+            else return null;
         }
-        return audio;
+        if (video) return new String[]{"audio/*", "video/*", "application/ogg"};
+        return audio ? new String[]{"audio/*", "application/ogg", "video/mp4", "video/webm"} : null;
     }
 
     private void askForMicrophone(PermissionRequest request) {
@@ -421,6 +427,7 @@ public final class MainActivity extends Activity {
             io.execute(() -> {
                 List<Uri> copies = new ArrayList<>();
                 for (Uri uri : picked) {
+                    announceLargeCopy(uri);
                     File copy = copyToCache(uri, "picked");
                     if (copy != null) copies.add(Uri.fromFile(copy));
                 }
@@ -463,7 +470,8 @@ public final class MainActivity extends Activity {
 
     private void copyIn(Uri uri, String type) {
         String name = displayName(uri);
-        if (!OPENABLE.contains(extension(name)) && (type == null || !type.startsWith("audio/"))) { toast("听腔打不开这种文件：" + name); return; }
+        if (!OPENABLE.contains(extension(name)) && (type == null || !(type.startsWith("audio/") || type.startsWith("video/")))) { toast("听腔打不开这种文件：" + name); return; }
+        announceLargeCopy(uri);
         File folder = new File(getCacheDir(), "opened");
         String token = UUID.randomUUID().toString();
         File file = new File(folder, token);
@@ -494,6 +502,13 @@ public final class MainActivity extends Activity {
             toast("无法读取「" + file.getName() + "」。");
             return null;
         }
+    }
+
+    /** A video of a few hundred megabytes takes seconds to copy; saying so keeps the app from looking stuck. */
+    private void announceLargeCopy(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0) && cursor.getLong(0) > 50L * 1024 * 1024) toast("正在读取「" + displayName(uri) + "」，文件较大，请稍候…");
+        } catch (RuntimeException ignored) { /* Size unknown: copy without the note. */ }
     }
 
     private String displayName(Uri uri) {
