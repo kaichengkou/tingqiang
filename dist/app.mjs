@@ -6,7 +6,7 @@ import {firstVocalTime} from './lib/vocal-start.mjs';
 import {lyricCues, firstLyricTime} from './lib/lyric-timeline.mjs';
 import {annotateLine} from './lib/pronunciation.mjs?v=0.4.1';
 import {browserSeparationAllowed} from './lib/limits.mjs';
-import {Studio} from './lib/studio.mjs?v=0.10';
+import {Studio} from './lib/studio.mjs?v=0.10.1';
 import {PitchOutput} from './lib/pitch-output.mjs';
 import {PitchPool, poolSize} from './lib/pitch-pool.mjs';
 import {transposeHz, takeToReference, referenceToTake} from './lib/training.mjs';
@@ -21,7 +21,7 @@ import {createCompactor} from './lib/storage-compact.mjs';
 import {cutSound, cuttable} from './lib/media-cut.mjs';
 import {createLyricEditor} from './lib/lyric-editor.mjs';
 import {makeVideo, videoSupport} from './lib/share-video.mjs';
-import {qrSvg} from './lib/qr.mjs';
+import {qrSvg} from './lib/qr.mjs?v=0.10.1';
 
 const $ = id => document.getElementById(id);
 // In either app the model ships with it and nothing reaches a server; data-desktop holds the wording for both apps,

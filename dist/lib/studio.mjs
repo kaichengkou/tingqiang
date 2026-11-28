@@ -14,6 +14,10 @@ const BACKING_NAMES = {accompaniment: '伴奏', original: '原声', vocals: '人
 // (lib/storage-compact.mjs), so 20 stays under about half a gigabyte.
 export const KEEP_CHOICES = [3, 5, 10, 20];
 const megabytes = bytes => bytes < 1048576 ? '不到 1 MB' : `约 ${Math.round(bytes / 1048576)} MB`;
+// What loses practices that were never backed up. Uninstalling the Windows installer version keeps them
+// (deleteAppDataOnUninstall is off); uninstalling the Store version or the Android app does not.
+const LOST_WHEN = platform === 'android' ? '卸载、换手机或清理数据' : platform !== 'windows' ? '清理浏览器数据或换电脑'
+  : shell?.store ? '卸载、重装系统或换电脑' : '重装系统或换电脑';
 const DAY = 86400000;
 /** 今天, 昨天, 3 天前 … for the last backup. */
 export function ago(time, now = Date.now()) {
@@ -168,7 +172,7 @@ export class Studio {
     const last = Math.max(0, ...projects.map(p => p.backupAt || 0)), changed = projects.filter(needsBackup);
     this.$('backup-title').textContent = projects.length ? `${projects.length} 个练习 · ${megabytes(total)}` : '还没有练习';
     this.$('backup-detail').textContent = !projects.length ? '导入录音后会自动保存在本机。'
-      : !last ? '还没有备份过。卸载、换手机或清理数据时，没备份的练习会丢。'
+      : !last ? `还没有备份过。${LOST_WHEN}时，没备份的练习会丢。`
       : changed.length ? `上次备份：${ago(last)} · ${changed.length} 个练习有新内容没备份` : `上次备份：${ago(last)} · 都已备份`;
     this.$('backup-card').dataset.state = !projects.length ? 'empty' : changed.length ? 'due' : 'safe';
     this.$('backup-all').disabled = !projects.length || !!this.backingUp;

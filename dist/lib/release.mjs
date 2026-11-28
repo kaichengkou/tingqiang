@@ -1,6 +1,6 @@
 // The version people see and the day it was published, for 「关于听腔」 and 检查更新.
 // scripts/check.mjs keeps the version equal to package.json's; bump both when releasing.
-export const RELEASE = {version: '0.10.0', date: '2026-11-28'};
+export const RELEASE = {version: '0.10.1', date: '2026-11-29'};
 
 // 听腔's download page (site/, published by GitHub Pages). 检查更新 opens it in the system browser with the version
 // in the address, and the page says whether there is a newer one: the app itself never goes online.
