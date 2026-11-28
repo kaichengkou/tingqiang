@@ -15,12 +15,36 @@
   "build": {
     "appId": "com.tingqiang.app",
     "executableName": "tingqiang",
-    "directories": {"output": "out", "buildResources": "build"},
-    "files": ["main.mjs", "preload.cjs", "package.json"],
-    "extraResources": [{"from": "web", "to": "web"}],
-    "electronLanguages": ["zh-CN", "en-US"],
-    "fileAssociations": [{"ext": "tqproj", "name": "TingQiang.Project", "description": "听腔练习包"}],
-    "win": {"target": "nsis", "icon": "build/icon.ico"},
+    "directories": {
+      "output": "out",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.mjs",
+      "preload.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "web",
+        "to": "web"
+      }
+    ],
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "tqproj",
+        "name": "TingQiang.Project",
+        "description": "听腔练习包"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
     "nsis": {
       "artifactName": "听腔-安装程序-${version}.${ext}",
       "oneClick": false,
@@ -30,7 +54,9 @@
       "createStartMenuShortcut": true,
       "shortcutName": "听腔",
       "runAfterFinish": true,
-      "installerLanguages": ["zh_CN"],
+      "installerLanguages": [
+        "zh_CN"
+      ],
       "language": "2052",
       "deleteAppDataOnUninstall": false
     },
@@ -39,6 +65,24 @@
       "enableNodeOptionsEnvironmentVariable": false,
       "enableNodeCliInspectArguments": false,
       "onlyLoadAppFromAsar": true
+    },
+    "appx": {
+      "applicationId": "TingQiang",
+      "identityName": "TingQiang.Placeholder",
+      "publisher": "CN=TingQiang-Placeholder",
+      "publisherDisplayName": "听腔",
+      "displayName": "听腔",
+      "backgroundColor": "#a34132",
+      "languages": [
+        "zh-CN"
+      ],
+      "capabilities": [
+        "runFullTrust",
+        "microphone"
+      ],
+      "minVersion": "10.0.17763.0",
+      "maxVersionTested": "10.0.26100.0",
+      "artifactName": "TingQiang-Store-${version}.${ext}"
     }
   }
 }

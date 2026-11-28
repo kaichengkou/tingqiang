@@ -69,8 +69,15 @@ try {
 
   // The QR code.
   await page.evaluate(`document.getElementById('share-button').click(); document.getElementById('share-app').click();`);
-  results.qr = await page.evaluate(`return {svg: !!document.querySelector('#share-qr-code svg'), url: document.getElementById('share-qr-url').textContent};`);
-  assert.ok(results.qr.svg);
+  // Drawn as it is shown: about half the modules dark. The page's icon rule once gave every module a thick stroke,
+  // which turned the code into a black square.
+  results.qr = await page.evaluate(`const svg = document.querySelector('#share-qr-code svg'), box = svg.getBoundingClientRect();
+    const image = new Image(); image.src = 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(svg)); await image.decode();
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 200; const c = canvas.getContext('2d'); c.drawImage(image, 0, 0, 200, 200);
+    const pixels = c.getImageData(30, 30, 140, 140).data; let dark = 0; for (let i = 0; i < pixels.length; i += 4) if (pixels[i] < 128) dark++;
+    return {stroke: getComputedStyle(svg.querySelector('path')).stroke, width: Math.round(box.width), dark: Math.round(dark / (pixels.length / 4) * 100), url: document.getElementById('share-qr-url').textContent};`);
+  assert.equal(results.qr.stroke, 'none');
+  assert.ok(results.qr.dark > 30 && results.qr.dark < 70, JSON.stringify(results.qr));
   assert.deepEqual(chrome.errors, []);
   console.log(JSON.stringify(results, null, 1));
   console.log('share: ok');

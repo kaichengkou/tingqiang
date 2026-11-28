@@ -10,6 +10,7 @@
 <style>
 :root{--paper:#f5f3ed;--card:#fffefa;--ink:#28352e;--muted:#6f7b65;--line:#e1e5d6;--red:#a34031;--red-light:#f7ece6;--green:#48654c;--serif:'Songti SC','Noto Serif CJK SC','SimSun',serif;--sans:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.8 var(--sans)}
 main{max-width:720px;margin:0 auto;padding:28px 18px 60px}
 a{color:var(--red)}
@@ -68,6 +69,11 @@ footer{margin-top:40px;font-size:14px;color:var(--muted)}
       <span><b>Windows 电脑</b><small id="windows-size">Windows 10 或 11，64 位</small></span>
       <span class="go">下载</span>
     </a>
+    <a class="download" id="store" hidden>
+      <span class="icon" aria-hidden="true">🪟</span>
+      <span><b>微软商店（Windows 电脑）</b><small>从商店安装，没有安全提示，以后自动更新</small></span>
+      <span class="go">打开商店</span>
+    </a>
   </div>
   <p class="alt" id="mirror-note"></p>
   <p class="alt">iPhone、iPad 和鸿蒙 NEXT 的手机暂时装不了。升级时直接安装新版本就行，原来的练习都在。</p>
@@ -108,6 +114,7 @@ footer{margin-top:40px;font-size:14px;color:var(--muted)}
   <p>听腔不需要账号，也不联网。录音、唱词和练习都只存在你自己的手机或电脑里，不会上传。App 里的「检查更新」只是用浏览器打开这个页面。卸载或换手机前，请先在「练习库」里点「一键备份」。</p>
 
   <footer>
+    <p><a href="privacy.html">隐私说明</a> · 听腔不联网，录音只留在你的设备上。</p>
     <p>听腔是自由软件，按 GNU 通用公共许可证第 3 版或更新版本发布，源代码在 <a href="https://github.com/kaichengkou/tingqiang">GitHub</a>。分离模型来自 UVR（Ultimate Vocal Remover），由 Anjok07、aufr33 训练。</p>
   </footer>
 </main>
@@ -139,8 +146,13 @@ fetch('releases.json', {cache: 'no-store'}).then(response => response.json()).th
     const size = megabytes(latest[kind]?.bytes);
     if (size) document.getElementById(`${kind}-size`).textContent += ` · ${size}`;
   }
-  if (data.mirror?.android || data.mirror?.windows) document.getElementById('mirror-note').textContent = data.mirror.note || '安装包放在国内网盘，下载更快。';
+  // With a domestic mirror the buttons go there, and GitHub stays one click away.
+  if (data.mirror?.android || data.mirror?.windows) document.getElementById('mirror-note').innerHTML = `${data.mirror.note || '安装包放在国内的 123 云盘，下载更快，不用登录。'}也可以到 <a href="${GITHUB}/tag/v${v}">GitHub 发布页</a> 下载。`;
   else document.getElementById('mirror-note').innerHTML = `下载不动的话，可以到 <a href="${GITHUB}/latest">GitHub 发布页</a> 下载。`;
+  if (data.store?.windows) {
+    const store = document.getElementById('store'); store.href = data.store.windows; store.hidden = false;
+    if (from === 'windows' || (!from && /Windows/i.test(navigator.userAgent))) document.querySelector('.downloads').prepend(store);
+  }
   const box = document.getElementById('releases'); box.replaceChildren(...data.releases.map(list));
   if (mine) {
     const status = document.getElementById('status'); status.hidden = false;

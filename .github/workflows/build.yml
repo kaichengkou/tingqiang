@@ -83,6 +83,57 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  # The package uploaded to Partner Center by hand (docs/microsoft-store.md). It is built here rather than on a
+  # maintainer's computer: the runner's Windows SDK has a working makeappx, and every release gets one.
+  store:
+    name: 微软商店包
+    needs: check
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: 构建目录和 Windows SDK
+        shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_ENV "TINGQIANG_BUILD_DIR=$env:RUNNER_TEMP\tingqiang-build"
+          # makeappx and makepri from the runner's own SDK, so electron-builder fetches no toolkit of its own.
+          $kit = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Directory | Where-Object { Test-Path "$($_.FullName)\x64\makeappx.exe" } | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $kit) { throw '这台构建机上没有带 makeappx 的 Windows SDK。' }
+          Add-Content $env:GITHUB_ENV "ELECTRON_BUILDER_WINDOWS_KITS_PATH=$($kit.FullName)\x64"
+          "Windows SDK $($kit.Name)"
+      - name: 分离模型缓存
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}\tingqiang-build\cache
+          key: windows-cache-${{ hashFiles('dist/models/separation.json') }}
+      - name: Electron 缓存
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: electron-${{ hashFiles('desktop/package-lock.json') }}
+      - name: 构建
+        run: node scripts/build-desktop.mjs store
+      - name: 检查包里的清单和图标
+        shell: pwsh
+        run: |
+          $appx = Get-ChildItem release -Filter *.appx | Select-Object -First 1
+          & "$env:ELECTRON_BUILDER_WINDOWS_KITS_PATH\makeappx.exe" unpack /p $appx.FullName /d "$env:RUNNER_TEMP\appx-check" /o | Select-Object -Last 1
+          Get-Content "$env:RUNNER_TEMP\appx-check\AppxManifest.xml"
+          Get-ChildItem "$env:RUNNER_TEMP\appx-check\assets" | ForEach-Object { "$($_.Name) $($_.Length)" }
+          "{0} {1:N1} MB" -f $appx.Name, ($appx.Length / 1MB)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: microsoft-store
+          path: release/*.appx
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
   android:
     name: 安卓 APK
     needs: check

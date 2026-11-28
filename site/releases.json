@@ -4,6 +4,9 @@
     "windows": "",
     "note": ""
   },
+  "store": {
+    "windows": ""
+  },
   "releases": [
     {
       "version": "0.10.0",

@@ -142,5 +142,7 @@ function penalty(modules, size) {
 export function qrSvg(text, {level = 'M', colour = '#1d2a20'} = {}) {
   const {size, modules} = qrCode(text, {level}), border = 4, total = size + border * 2, path = [];
   modules.forEach((row, y) => row.forEach((dark, x) => { if (dark) path.push(`M${x + border} ${y + border}h1v1h-1z`); }));
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path fill="${colour}" d="${path.join('')}"/></svg>`;
+  // stroke="none" on each shape: drawn inline in the app, the page's own svg rule (a 1.6-unit stroke for icons) would
+  // otherwise be inherited, swell every module and leave a black square no phone can read.
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges" fill="none" stroke="none"><rect width="100%" height="100%" fill="#fff" stroke="none"/><path fill="${colour}" stroke="none" d="${path.join('')}"/></svg>`;
 }

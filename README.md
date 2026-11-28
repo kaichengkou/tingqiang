@@ -186,6 +186,8 @@ Python 接口测试需要 `pip install httpx`，运行 `python -m unittest disco
 
 Releases 里的文件名用英文（`TingQiang-Setup-<版本>.exe`、`TingQiang-<版本>.apk`），免得中文文件名在网页下载时出问题；页面上显示的名称是中文。
 
+同一次构建还会打出微软商店用的程序包（`TingQiang-Store-<版本>.appx`），作为 Actions 工件保留，由维护者在 Partner Center 上传。上架步骤、要填的文案和国内网盘镜像，见 [docs/microsoft-store.md](docs/microsoft-store.md)。下载页（`site/`）在 site/ 有改动推到 main 时自动发布到 GitHub Pages。
+
 安卓 APK 要用同一把密钥签名，手机上才能覆盖安装。仓库的 Settings → Secrets and variables → Actions 里要有：
 
 | 名称 | 内容 |

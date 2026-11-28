@@ -1293,7 +1293,11 @@ function openDownloadPage(url = updateUrl(platform)) {
   window.open(url, '_blank', 'noopener');
 }
 $('check-update').onclick = () => openDownloadPage();
-if (releaseIsOld()) {
+if (shell?.store) {
+  // The Microsoft Store installs new versions by itself.
+  $('check-update').hidden = true;
+  $('update-note').textContent = '这是微软商店版，新版本由商店自动安装。';
+} else if (releaseIsOld()) {
   for (const id of ['help-button', 'check-update']) $(id).classList.add('update-due');
   $('update-note').textContent = `这个版本是 ${RELEASE.date} 发布的，已经两个多月了，可能有新版本。检查更新会用浏览器打开下载页；听腔自己不联网。`;
 }

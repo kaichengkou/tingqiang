@@ -9,4 +9,6 @@ contextBridge.exposeInMainWorld('tingqiangDesktop', {
   },
   microphoneAccess: () => ipcRenderer.invoke('microphone-access'),
   openMicrophoneSettings: () => ipcRenderer.invoke('open-microphone-settings'),
+  /** True in the Microsoft Store build, which the Store keeps up to date itself. */
+  store: ipcRenderer.sendSync('store-build') === true,
 });

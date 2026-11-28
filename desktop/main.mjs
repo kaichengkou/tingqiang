@@ -154,6 +154,8 @@ app.on('web-contents-created', (_event, contents) => {
 
 const fromPage = event => event.senderFrame?.url.startsWith(`${ORIGIN}/`);
 ipcMain.on('renderer-ready', event => { if (fromPage(event)) { rendererReady = true; flushOpenFiles(); } });
+// Electron sets process.windowsStore when running from an MSIX package, as the Microsoft Store build does.
+ipcMain.on('store-build', event => { event.returnValue = fromPage(event) && process.windowsStore === true; });
 ipcMain.handle('microphone-access', event => fromPage(event) ? systemPreferences.getMediaAccessStatus('microphone') : 'unknown');
 ipcMain.handle('open-microphone-settings', event => { if (fromPage(event)) return shell.openExternal('ms-settings:privacy-microphone'); });
 
