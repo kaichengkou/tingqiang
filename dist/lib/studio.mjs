@@ -1,8 +1,8 @@
-import * as store from './project-store.mjs?v=0.7';
+import * as store from './project-store.mjs?v=0.10';
 import {formatTime, clamp, hzToMidi, encodeWav} from './analysis.mjs?v=0.6';
 import {practiceCurve, curveRuns} from './practice-curve.mjs';
 import {sentenceRange, nextPracticePhase, takeToReference, referenceToTake} from './training.mjs';
-import {exportProjectFile, importProjectFile} from './project-file.mjs';
+import {exportProjectFile, importProjectFile, exportBackupFile, readBackup} from './project-file.mjs';
 import {outputDelaySeconds} from './playback-clock.mjs';
 import {openMicCapture, beep} from './mic-capture.mjs';
 import {singAlongPlan, takeAnchor, median, measureRoundTrip, alignTake, suggestVoiceGain, LiveResampler, TAKE_LIMIT_SECONDS} from './sing-along.mjs';
@@ -10,6 +10,19 @@ import SignalsmithStretch from '../vendor/signalsmith-stretch.mjs';
 import {platform, shell} from './shell.mjs';
 
 const BACKING_NAMES = {accompaniment: '伴奏', original: '原声', vocals: '人声'};
+// How many practices that are not 收藏 stay on this device. Each is about 10–25 MB once its stems are compressed
+// (lib/storage-compact.mjs), so 20 stays under about half a gigabyte.
+export const KEEP_CHOICES = [3, 5, 10, 20];
+const megabytes = bytes => bytes < 1048576 ? '不到 1 MB' : `约 ${Math.round(bytes / 1048576)} MB`;
+const DAY = 86400000;
+/** 今天, 昨天, 3 天前 … for the last backup. */
+export function ago(time, now = Date.now()) {
+  const days = Math.floor((new Date(now).setHours(0, 0, 0, 0) - new Date(time).setHours(0, 0, 0, 0)) / DAY);
+  return days <= 0 ? '今天' : days === 1 ? '昨天' : days < 60 ? `${days} 天前` : `${Math.floor(days / 30)} 个月前`;
+}
+/** Whether a practice has changed since its last backup (or never had one). */
+export const needsBackup = p => p.backupKey !== p.contentKey;
+export function keepCount() { try { const n = Number(localStorage.getItem('tingqiang-keep')); return KEEP_CHOICES.includes(n) ? n : 5; } catch { return 5; } }
 
 export class Studio {
   constructor(api) {
@@ -44,7 +57,7 @@ export class Studio {
   snapshot() {
     const value = id => this.$(id).value;
     return {schema: 1, id: this.s.projectId, title: this.s.title, filename: this.s.file?.name, duration: this.s.duration, waveform: this.s.waveform,
-      updatedAt: Date.now(), hasVocals: !!this.s.tracks.vocals, demo: this.s.demo, fromVideo: !!this.s.fromVideo,
+      updatedAt: Date.now(), hasVocals: !!this.s.tracks.vocals, demo: this.s.demo, fromVideo: !!this.s.fromVideo, lyricsEdited: !!this.s.lyricsEdited, sourceId: this.s.sourceId || null,
       position: this.mediaTime().currentTime, mode: this.s.mode, analysis: this.s.analysis, analysisSource: this.s.analysisSource,
       beats: this.s.beats, yRange: this.s.yRange, lyrics: this.s.lyrics, lyricOffset: this.s.lyricOffset, pronOverrides: this.s.pronOverrides,
       loopA: this.s.loopA, loopB: this.s.loopB, looping: this.s.looping, selectedLine: this.s.selectedLine,
@@ -69,6 +82,7 @@ export class Studio {
       for (const {kind, analysis} of analyses) this.savedAnalyses.set(kind, analysis);
       this.savedRevision = revision;
       this.$('project-save-status').textContent = '已保存本机'; this.$('project-save-status').dataset.error = 'false';
+      if (this.retentionPending) { this.retentionPending = false; this.enforceRetention(); }
       try { localStorage.setItem('tingqiang-last-project', snapshot.id); } catch {}
       return true;
     } catch (error) {
@@ -85,12 +99,12 @@ export class Studio {
     if (this.takeUrl) URL.revokeObjectURL(this.takeUrl);
     this.takeAudio.removeAttribute('src'); this.takeAudio.load(); this.takeBlob = null;
     this.assetDirty.clear(); this.removed.clear(); this.savedAnalyses.clear(); this.revision = this.savedRevision = 0;
-    Object.assign(this.s, {projectId: null, transpose: 0, takes: [], activeTakeId: null, listening: 'reference', selectedLine: -1, practice: null, capture: null});
+    Object.assign(this.s, {projectId: null, transpose: 0, takes: [], activeTakeId: null, listening: 'reference', selectedLine: -1, practice: null, capture: null, lyricsEdited: false, sourceId: null});
     this.$('transpose').value = '0'; this.$('take-details').hidden = true; this.$('take-legend').hidden = true;
     this.$('take-status').textContent = '点一句唱词，再点「跟着伴奏唱」。'; this.$('project-save-status').textContent = '本机练习';
     this.s.pitchOutput?.setSemitones(0).catch(() => {});
   }
-  newProject() { this.s.projectId = crypto.randomUUID(); this.savedAnalyses.clear(); this.changed(); this.update(); }
+  newProject() { this.s.projectId = crypto.randomUUID(); this.savedAnalyses.clear(); this.retentionPending = true; this.changed(); this.update(); }
   async openLibrary() {
     this.$('library-dialog').showModal(); await this.save(); await this.refreshLibrary();
   }
@@ -98,30 +112,198 @@ export class Studio {
     const body = this.$('project-list'); body.replaceChildren();
     try {
       const projects = await store.listProjects();
+      await this.renderBackupCard(projects);
       if (!projects.length) { const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = '还没有练习。导入录音后会自动保存。'; body.append(hint); }
-      for (const project of projects) {
-        const row = document.createElement('div'); row.className = 'project-card';
-        const open = document.createElement('button'), title = document.createElement('strong'), detail = document.createElement('small');
-        title.textContent = project.title; detail.textContent = `${formatTime(project.duration)} · ${project.hasVocals ? '含分离人声 · ' : ''}${project.takes || 0} 遍录音`;
-        open.append(title, detail); open.onclick = () => this.load(project.id);
-        const remove = document.createElement('button'); remove.className = 'text-button'; remove.textContent = '删除';
-        remove.onclick = async () => {
-          if (remove.dataset.confirm !== 'yes') { remove.dataset.confirm = 'yes'; remove.textContent = '确认删除'; return; }
-          if (this.s.projectId === project.id) {
-            await this.beforeNew(); this.restoring = true; this.api.resetRecording();
-            Object.assign(this.s, {file: null, title: '', duration: 0, waveform: []});
-            this.$('filename').textContent = '导入唱段，开始练习'; this.$('filemeta').textContent = ''; this.$('duration').textContent = '00:00';
-            this.$('chart-empty').querySelector('strong').textContent = '导入一段京剧录音或视频'; this.$('chart-empty').querySelector('p').textContent = '或先试试合成示范'; this.$('demo-button').hidden = false;
-            try { localStorage.removeItem('tingqiang-last-project'); } catch {}
-            this.restoring = false; this.api.readyButtons();
-          }
-          try { await store.deleteProject(project.id); await this.refreshLibrary(); } catch (error) { this.api.toast(error.message); }
-        };
-        row.append(open, remove); body.append(row);
-      }
-      const quota = await navigator.storage?.estimate?.();
-      this.$('storage-usage').textContent = quota ? `本机占用约 ${(quota.usage / 1048576).toFixed(0)} MB` : '';
+      const starred = projects.filter(p => p.starred), recent = projects.filter(p => !p.starred);
+      if (starred.length) body.append(this.librarySection('收藏', starred, false));
+      if (recent.length) body.append(this.librarySection('最近', recent, true));
     } catch (error) { body.textContent = `读取失败：${error.message}`; }
+  }
+  librarySection(name, projects, recent) {
+    const section = document.createElement('section'), head = document.createElement('div'), title = document.createElement('h3');
+    section.className = 'library-section'; head.className = 'library-section-head'; title.textContent = `${name}（${projects.length}）`; head.append(title);
+    if (recent) {
+      const label = document.createElement('label'), select = document.createElement('select');
+      select.id = 'keep-count'; select.title = '收藏的练习不算在内';
+      for (const n of KEEP_CHOICES) { const option = document.createElement('option'); option.value = String(n); option.textContent = String(n); select.append(option); }
+      select.value = String(keepCount()); select.onchange = () => this.changeKeep(Number(select.value));
+      label.append('保留最近', select, '个'); head.append(label);
+    }
+    section.append(head, ...projects.map(project => this.projectCard(project)));
+    return section;
+  }
+  projectCard(project) {
+    const current = project.id === this.s.projectId, row = document.createElement('div');
+    row.className = 'project-card'; row.classList.toggle('current', current);
+    const star = document.createElement('button');
+    star.className = 'icon-button star-button'; star.innerHTML = '<svg><use href="#i-star"/></svg>';
+    star.setAttribute('aria-pressed', String(!!project.starred)); star.setAttribute('aria-label', project.starred ? `取消收藏《${project.title}》` : `收藏《${project.title}》`);
+    star.title = project.starred ? '已收藏，不会被自动清理' : '收藏后不会被自动清理';
+    star.onclick = async () => { try { await store.setMark(project.id, {starred: !project.starred}); } catch (error) { this.api.toast(error.message); } this.refreshLibrary(); };
+    const open = document.createElement('button'), title = document.createElement('strong'), detail = document.createElement('small');
+    title.textContent = project.title;
+    detail.textContent = [formatTime(project.duration), project.hasVocals ? '含分离人声' : '', project.takes ? `${project.takes} 遍录音` : '', needsBackup(project) ? '未备份' : '已备份', current ? '正在练' : ''].filter(Boolean).join(' · ');
+    open.className = 'project-open'; open.append(title, detail); open.onclick = () => current ? this.$('library-dialog').close() : this.load(project.id);
+    const remove = document.createElement('button'); remove.className = 'text-button'; remove.textContent = '删除';
+    remove.onclick = async () => {
+      if (remove.dataset.confirm !== 'yes') { remove.dataset.confirm = 'yes'; remove.textContent = '确认删除'; return; }
+      if (current) {
+        await this.beforeNew(); this.restoring = true; this.api.resetRecording();
+        Object.assign(this.s, {file: null, title: '', duration: 0, waveform: []});
+        this.$('filename').textContent = '导入唱段，开始练习'; this.$('filemeta').textContent = ''; this.$('duration').textContent = '00:00';
+        this.$('chart-empty').querySelector('strong').textContent = '导入一段京剧录音或视频'; this.$('chart-empty').querySelector('p').textContent = '或先试试合成示范'; this.$('demo-button').hidden = false;
+        try { localStorage.removeItem('tingqiang-last-project'); } catch {}
+        this.restoring = false; this.api.readyButtons();
+      }
+      try { await store.deleteProject(project.id); await this.refreshLibrary(); } catch (error) { this.api.toast(error.message); }
+    };
+    row.append(star, open, remove);
+    return row;
+  }
+  /** The card at the top of 我的练习: how much there is, when it was last backed up, and the two buttons. */
+  async renderBackupCard(projects) {
+    const sizes = await store.practiceSizes().catch(() => new Map());
+    let total = 0, stems = 0;
+    for (const {total: t, stems: st} of sizes.values()) { total += t; stems += st; }
+    const last = Math.max(0, ...projects.map(p => p.backupAt || 0)), changed = projects.filter(needsBackup);
+    this.$('backup-title').textContent = projects.length ? `${projects.length} 个练习 · ${megabytes(total)}` : '还没有练习';
+    this.$('backup-detail').textContent = !projects.length ? '导入录音后会自动保存在本机。'
+      : !last ? '还没有备份过。卸载、换手机或清理数据时，没备份的练习会丢。'
+      : changed.length ? `上次备份：${ago(last)} · ${changed.length} 个练习有新内容没备份` : `上次备份：${ago(last)} · 都已备份`;
+    this.$('backup-card').dataset.state = !projects.length ? 'empty' : changed.length ? 'due' : 'safe';
+    this.$('backup-all').disabled = !projects.length || !!this.backingUp;
+    this.$('backup-all').querySelector('span').textContent = projects.length ? `一键备份（${megabytes(total - stems)}）` : '一键备份';
+    this.$('backup-stems-label').textContent = stems ? `连同分离好的人声和伴奏（再加 ${megabytes(stems)}，恢复后不用重新分离）` : '连同分离好的人声和伴奏';
+    this.$('backup-stems').disabled = !stems;
+    this.backupSizes = {total, stems};
+  }
+  /** Every practice in one .tqproj file; the separated stems only when asked, since they can be made again. */
+  async backupAll() {
+    if (this.backingUp) return;
+    const includeStems = this.$('backup-stems').checked, busy = this.$('backup-busy');
+    this.backingUp = true; busy.hidden = false; this.$('backup-all').disabled = true;
+    const report = (text, value) => { this.$('backup-status').textContent = text; this.$('backup-progress').value = value; };
+    try {
+      report('正在整理练习…', 0.05);
+      await this.save();
+      const projects = await store.listProjects(), entries = [];
+      for (const [index, item] of projects.entries()) {
+        const project = await store.readProject(item.id);
+        let assets = (await store.allAssets(item.id)).map(({kind, blob}) => ({kind, blob}));
+        if (!project || !assets.some(a => a.kind === 'original')) continue;
+        if (!includeStems) assets = assets.filter(a => a.kind !== 'vocals' && a.kind !== 'accompaniment');
+        // A take whose file went missing would make the package unreadable; it is left out rather than losing the rest.
+        const takes = (project.takes || []).filter(take => assets.some(a => a.kind === `take:${take.id}`));
+        entries.push({project: {...project, takes, hasVocals: assets.some(a => a.kind === 'vocals')}, assets});
+        report(`正在整理练习 ${index + 1} / ${projects.length}…`, 0.05 + 0.6 * (index + 1) / projects.length);
+      }
+      if (!entries.length) throw new Error('还没有可以备份的练习。');
+      const blob = await exportBackupFile(entries, {createdAt: Date.now(), app: this.api.version || '', includeStems});
+      const day = new Date(), stamp = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+      report(shell?.save ? '正在交给手机…' : '正在保存…', 0.8);
+      if (!await this.download(blob, `听腔备份-${stamp}.tqproj`)) return;
+      await store.markBackedUp(entries.map(e => e.project.id));
+      try { localStorage.setItem('tingqiang-backup-reminded', String(Date.now())); } catch {}
+      this.api.toast(`已备份 ${entries.length} 个练习，文件${megabytes(blob.size)}。${platform === 'android' ? '发到微信或存到手机后，换手机也能恢复。' : '请把文件放在稳妥的地方，比如 U 盘。'}`, 7000);
+    } catch (error) { this.api.toast(`备份没有完成：${error.message}`, 7000); }
+    finally {
+      this.backingUp = false; busy.hidden = true;
+      if (this.$('library-dialog').open) this.refreshLibrary();
+    }
+  }
+  /** Lists what a backup holds; practices already here start unticked. */
+  async openRestore(file, backup) {
+    const local = await store.listProjects().catch(() => []);
+    const known = new Set(local.flatMap(p => [p.id, p.sourceId]).filter(Boolean));
+    const list = this.$('restore-list'); list.replaceChildren();
+    const when = backup.info.createdAt ? new Date(backup.info.createdAt).toLocaleDateString('zh-CN') : '';
+    this.$('restore-info').textContent = `${when ? `${when} 的备份，` : ''}共 ${backup.items.length} 个练习${backup.info.includeStems ? '，含分离好的人声和伴奏' : '，不含分离结果（恢复后可以重新减弱伴奏）'}。`;
+    const boxes = backup.items.map(item => {
+      const here = known.has(item.id) || (item.sourceId && known.has(item.sourceId));
+      const row = document.createElement('label'), box = document.createElement('input'), text = document.createElement('span'), title = document.createElement('strong'), detail = document.createElement('small');
+      row.className = 'restore-row'; box.type = 'checkbox'; box.checked = !here;
+      title.textContent = item.title;
+      detail.textContent = [formatTime(item.duration), item.hasVocals ? '含分离人声' : '', item.takes ? `${item.takes} 遍录音` : '', here ? '本机已有' : ''].filter(Boolean).join(' · ');
+      text.append(title, detail); row.append(box, text); list.append(row);
+      return {box, item};
+    });
+    const run = this.$('restore-run'), update = () => { const n = boxes.filter(b => b.box.checked).length; run.disabled = !n; run.textContent = n ? `恢复所选（${n} 个）` : '恢复所选'; };
+    for (const {box} of boxes) box.onchange = update;
+    update(); this.$('restore-status').textContent = '';
+    run.onclick = () => this.restoreItems(boxes.filter(b => b.box.checked).map(b => b.item));
+    if (this.$('library-dialog').open) this.$('library-dialog').close();
+    this.$('restore-dialog').showModal();
+  }
+  async restoreItems(items) {
+    if (this.s.loading || this.busy) return this.api.toast('请先停止当前处理。');
+    const run = this.$('restore-run'), status = this.$('restore-status'), restored = [], failed = [];
+    run.disabled = true;
+    for (const [index, item] of items.entries()) {
+      status.textContent = `正在恢复 ${index + 1} / ${items.length}…`;
+      try {
+        const {project, assets} = await importProjectFile(item.blob);
+        await store.saveProject(project, {assets, analyses: store.projectAnalyses(project)});
+        await store.setMark(project.id, {starred: true});
+        restored.push(project.id);
+      } catch (error) { failed.push(`《${item.title}》：${error.message}`); }
+    }
+    if (restored.length) await store.markBackedUp(restored).catch(() => {});
+    this.$('restore-dialog').close();
+    if (failed.length) this.api.toast(`有 ${failed.length} 个没恢复成：${failed.join('；')}`, 9000);
+    else this.api.toast(`已恢复 ${restored.length} 个练习，都放在「收藏」里。`, 6000);
+    if (restored.length && !this.s.tracks.original) await this.load(restored[0]);
+    if (restored.length) this.openLibrary();
+  }
+  /** Once in a while, when practices hold the person's own work and have not been backed up for two weeks. */
+  async remindBackup() {
+    let reminded = 0;
+    try { reminded = Number(localStorage.getItem('tingqiang-backup-reminded')) || 0; } catch { return; }
+    const now = Date.now();
+    if (!reminded) { try { localStorage.setItem('tingqiang-backup-reminded', String(now)); } catch {} return; }
+    if (now - reminded < 14 * DAY) return;
+    const due = (await store.listProjects().catch(() => [])).filter(p => p.ownWork && needsBackup(p));
+    if (!due.length) return;
+    try { localStorage.setItem('tingqiang-backup-reminded', String(now)); } catch {}
+    this.api.toast(`有 ${due.length} 个练习里有你自己的录音或唱词，还没备份。打开「练习库」，点「一键备份」。`, 9000);
+  }
+  async changeKeep(n) {
+    try { localStorage.setItem('tingqiang-keep', String(n)); } catch {}
+    await this.enforceRetention(); await this.refreshLibrary();
+  }
+  /**
+   * Keeps at most keepCount() practices that are not 收藏, newest first, and never the one open now. One that holds
+   * the person's own takes, lyric timing or readings is only removed after asking; the rest go with a note.
+   */
+  async enforceRetention() {
+    if (this.retaining) return;
+    this.retaining = true;
+    const keep = keepCount(), removed = [];
+    try {
+      const extra = (await store.listProjects()).filter(p => !p.starred).slice(keep).filter(p => p.id !== this.s.projectId);
+      for (const project of extra) {
+        if (project.ownWork) {
+          const choice = await this.askKeep(project, keep);
+          if (choice === 'star') { await store.setMark(project.id, {starred: true}); continue; }
+          if (choice !== 'delete') continue;
+        }
+        await store.deleteProject(project.id); removed.push(project.title);
+      }
+      if (removed.length) this.api.toast(`已清理较早的练习${removed.map(t => `《${t}》`).join('')}。最多保留最近 ${keep} 个，收藏的不算，可以在练习库里改。`, 7000);
+    } catch (error) { this.api.toast(`整理练习时出错：${error.message}`); }
+    finally { this.retaining = false; }
+    if (this.$('library-dialog').open) this.refreshLibrary();
+  }
+  /** 'star', 'delete', or 'later' when the dialog is closed. */
+  askKeep(project, keep) {
+    const dialog = this.$('keep-dialog');
+    const what = project.takes ? `你录的 ${project.takes} 遍唱` : '你自己打点的唱词或校订的字音';
+    this.$('keep-text').textContent = `练习已经超过保留的 ${keep} 个。《${project.title}》里有${what}，删掉就找不回来了。要收藏它吗？收藏的练习不会被自动清理。`;
+    return new Promise(resolve => {
+      const finish = choice => { dialog.onclose = null; if (dialog.open) dialog.close(); resolve(choice); };
+      this.$('keep-star').onclick = () => finish('star'); this.$('keep-delete').onclick = () => finish('delete');
+      dialog.onclose = () => finish('later');
+      dialog.showModal();
+    });
   }
   async load(id) {
     if (this.s.loading || this.busy) return this.api.toast('请先停止当前处理。');
@@ -140,7 +322,8 @@ export class Studio {
         analysisSource: project.analysisSource || 'original', beats: project.beats, yRange: project.yRange || [48, 84],
         lyrics: project.lyrics || [], lyricOffset: project.lyricOffset || 0, pronOverrides: project.pronOverrides || {},
         loopA: project.loopA ?? null, loopB: project.loopB ?? null, looping: !!project.looping, selectedLine: project.selectedLine ?? -1,
-        takes: project.takes || [], activeTakeId: project.activeTakeId || null, transpose: clamp(Number(project.ui?.transpose) || 0, -6, 6), fromVideo: !!project.fromVideo});
+        takes: project.takes || [], activeTakeId: project.activeTakeId || null, transpose: clamp(Number(project.ui?.transpose) || 0, -6, 6), fromVideo: !!project.fromVideo,
+        lyricsEdited: !!project.lyricsEdited, sourceId: project.sourceId || null});
       this.savedAnalyses = new Map(store.projectAnalyses(this.s).map(({kind, analysis}) => [kind, analysis]));
       for (const track of tracks) if (track) this.api.installTrack(track.kind, track.blob);
       const ui = project.ui || {}, set = (key, value) => { if (value !== undefined && [...this.$(key).options].some(o => o.value === String(value))) this.$(key).value = value; };
@@ -507,6 +690,7 @@ export class Studio {
       take.analysis = await this.takeJob.promise; this.takeJob = null;
       if (generation !== this.s.generation) return;
       this.changed(); const saved = await this.save();
+      if (saved) this.api.stored?.();
       if (generation !== this.s.generation) return;
       this.$('take-status').textContent = context.nearlySilent ? '录音几乎没有声音，请检查麦克风后重录。' : !saved ? '录音可回听 · 请导出练习备份' : take.backing ? '录音已保存 · 蓝线是你的唱腔，点「合成」听人声加伴奏' : '录音已保存 · 蓝线为自己的唱腔'; this.update();
     } catch (error) { if (error.name === 'AbortError' || generation !== this.s.generation) return; this.cancelTakeAnalysis(); this.$('take-status').textContent = created ? `录音可回听，曲线分析未完成：${error.message}` : `无法读取录音：${error.message}`; this.api.toast(error.message); this.update(); }
@@ -565,18 +749,19 @@ export class Studio {
     this.changed(); this.api.invalidate();
   }
   /** Backing and voice rendered together, at the speed and key the take was sung in. */
-  async downloadMix() {
+  /** The active take as stereo PCM at 44.1 kHz, with the accompaniment under it (as 「合成」 plays it) or alone. */
+  async mixedTake(withBacking = true) {
     const take = this.take, backing = [take?.backing, 'accompaniment', 'original'].find(mode => this.s.tracks[mode]);
-    if (!take || !this.takeBlob) return;
-    const button = this.$('download-mix');
-    button.disabled = true; button.textContent = '正在合成…';
-    try {
-      const sampleRate = 44100, [music, voice] = await Promise.all([this.api.decodeAt(this.s.tracks[backing].blob, sampleRate), this.api.decodeAt(this.takeBlob, sampleRate)]);
+    if (!take || !this.takeBlob) throw new Error('还没有录音。');
+    const sampleRate = 44100, voice = await this.api.decodeAt(this.takeBlob, sampleRate);
+    const music = withBacking && backing ? await this.api.decodeAt(this.s.tracks[backing].blob, sampleRate) : null;
+    {
       const context = new OfflineAudioContext(2, Math.ceil(take.duration * sampleRate), sampleRate), from = takeToReference(0, take);
       const voiceSource = context.createBufferSource(), voiceLevel = context.createGain();
-      voiceSource.buffer = voice; voiceLevel.gain.value = this.voiceGain(take); voiceSource.connect(voiceLevel); voiceLevel.connect(context.destination);
+      voiceSource.buffer = voice; voiceLevel.gain.value = music ? this.voiceGain(take) : 1; voiceSource.connect(voiceLevel); voiceLevel.connect(context.destination);
       let delay = 0;
-      if (take.rate === 1 && !take.transpose) {
+      if (!music) { /* the voice alone */ }
+      else if (take.rate === 1 && !take.transpose) {
         const source = context.createBufferSource(); source.buffer = music; source.connect(context.destination);
         source.start(Math.max(0, -from), Math.max(0, from));
       } else {
@@ -590,42 +775,81 @@ export class Studio {
       const rendered = await context.startRendering(), channels = [rendered.getChannelData(0), rendered.getChannelData(1)];
       let peak = 0;
       for (const channel of channels) for (let i = 0; i < channel.length; i++) peak = Math.max(peak, Math.abs(channel[i]));
-      if (peak > 0.98) for (const channel of channels) for (let i = 0; i < channel.length; i++) channel[i] *= 0.98 / peak;
+      // A take heard alone is brought up to a comfortable level; a mix is only kept from clipping.
+      const target = music ? Math.min(1, 0.98 / Math.max(peak, 1e-6)) : 0.9 / Math.max(peak, 1e-6);
+      if (peak > 0 && (target < 1 || !music)) for (const channel of channels) for (let i = 0; i < channel.length; i++) channel[i] *= target;
+      return {channels, sampleRate};
+    }
+  }
+  async downloadMix() {
+    const take = this.take;
+    if (!take || !this.takeBlob) return;
+    const button = this.$('download-mix');
+    button.disabled = true; button.textContent = '正在合成…';
+    try {
+      const {channels, sampleRate} = await this.mixedTake(true);
       button.textContent = '正在保存…';
       await this.api.savePcm(channels, sampleRate, `${take.title}-合成`);
     } catch (error) { this.api.toast(`合成失败：${error.message}`); }
     finally { button.disabled = false; button.textContent = '下载合成'; }
   }
-  async export() {
-    await this.save(); if (!this.s.projectId) return;
+  /**
+   * What 发给老师听 draws: the take's curve and the original's over the same stretch, both on the take's own clock,
+   * the original moved into the key the take was sung in. Null without an analysed take.
+   */
+  shareScene() {
+    const take = this.take;
+    if (!take?.analysis || !this.takeBlob) return null;
+    const duration = take.duration, start = takeToReference(0, take), end = takeToReference(duration, take), shift = take.transpose || 0;
+    const sung = practiceCurve(take.analysis).points.map(p => ({t: p.t, midi: p.hz ? hzToMidi(p.hz) : null}));
+    const reference = (this.s.displayAnalysis?.points || this.s.analysis?.points || []).filter(p => p.t >= start - 0.2 && p.t <= end + 0.2)
+      .map(p => ({t: referenceToTake(p.t, take), midi: p.hz ? hzToMidi(p.hz) + shift : null}));
+    const lyric = this.s.lyrics.filter(line => line.t !== null && line.t + this.s.lyricOffset >= start - 0.5 && line.t + this.s.lyricOffset < end - 0.5).map(line => line.text).join('，');
+    return {take, duration, reference, sung, lyric, hasBacking: !!take.backing};
+  }
+  /** The open practice as a .tqproj. Without stems ({stems: false}) it is small enough to send to a friend. */
+  async export({stems = true} = {}) {
+    await this.save(); if (!this.s.projectId) return false;
     try {
       const stored = await store.allAssets(this.s.projectId).catch(() => []);
+      // Stored files first: once compressed (lib/storage-compact.mjs) they are much smaller than the ones in memory.
       const assets = new Map(stored.map(a => [a.kind, a.blob]));
-      for (const [kind, track] of Object.entries(this.s.tracks)) assets.set(kind, track.blob);
+      for (const [kind, track] of Object.entries(this.s.tracks)) if (!assets.has(kind)) assets.set(kind, track.blob);
       for (const [kind, blob] of this.assetDirty) assets.set(kind, blob);
-      if (this.take && this.takeBlob) assets.set(`take:${this.take.id}`, this.takeBlob);
+      if (this.take && this.takeBlob && !assets.has(`take:${this.take.id}`)) assets.set(`take:${this.take.id}`, this.takeBlob);
       for (const kind of this.removed) assets.delete(kind);
+      if (!stems) { assets.delete('vocals'); assets.delete('accompaniment'); }
       if (this.s.takes.some(take => !assets.has(`take:${take.id}`))) throw new Error('部分录音暂不可读，请重新打开练习后导出。');
-      const blob = await exportProjectFile(this.snapshot(), [...assets].map(([kind, blob]) => ({kind, blob})));
-      this.download(blob, `${this.s.title}.tqproj`);
+      const snapshot = {...this.snapshot(), ...(stems ? {} : {hasVocals: false, mode: 'original', analysisSource: this.s.analysisSource})};
+      const blob = await exportProjectFile(snapshot, [...assets].map(([kind, blob]) => ({kind, blob})));
+      return this.download(blob, `${this.s.title}.tqproj`);
     }
-    catch (error) { this.api.toast(error.message); }
+    catch (error) { this.api.toast(error.message); return false; }
   }
   async importProject(file) {
-    try { const {project, assets} = await importProjectFile(file); await store.saveProject(project, {assets, analyses: store.projectAnalyses(project)}); await this.load(project.id); }
+    try {
+      const backup = await readBackup(file);
+      if (backup) return this.openRestore(file, backup); const {project, assets} = await importProjectFile(file); await store.saveProject(project, {assets, analyses: store.projectAnalyses(project)}); await this.load(project.id); this.enforceRetention();
+    }
     catch (error) { this.api.toast(`导入失败：${error.message}`); }
   }
-  download(blob, filename) {
+  /** Resolves to false when the file could not be handed over. */
+  async download(blob, filename) {
     // A phone has no downloads folder to drop the file in: it offers to send the file or save it instead.
     if (shell?.save) {
       if (blob.size > 8e6) this.api.toast('正在准备文件…', 2500);
-      return shell.save(blob, filename).catch(error => this.api.toast(`无法导出：${error.message}`));
+      return shell.save(blob, filename).then(() => true, error => { this.api.toast(`无法导出：${error.message}`); return false; });
     }
     const url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = filename; link.click(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+    return true;
   }
   async init() {
     this.$('save-project').onclick = async () => { if (!this.s.projectId && this.s.tracks.original) this.newProject(); await this.save(); };
     this.$('library-button').onclick = () => this.openLibrary(); this.$('export-project').onclick = () => this.export();
+    this.$('current-recording').onclick = () => this.openLibrary();
+    this.$('backup-all').onclick = () => this.backupAll();
+    this.$('restore-backup').onclick = () => this.$('project-input').click();
+    this.$('current-recording').onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.openLibrary(); } };
     this.$('import-project').onclick = () => this.$('project-input').click();
     this.$('project-input').onchange = event => { const file = event.target.files[0]; event.target.value = ''; if (file) this.importProject(file); };
     this.$('mic-settings').onclick = () => shell?.openMicrophoneSettings();

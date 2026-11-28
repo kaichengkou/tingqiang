@@ -85,6 +85,8 @@ public final class MainActivity extends Activity {
     private static final int PAPER = 0xFFF5F3ED;
     private static final long MAX_OPEN_BYTES = 1L << 31, IDLE_DELAY_MS = 5000;
     /** Videos too: the page takes their sound out and keeps only that. */
+    /** The one address the page may hand to the browser (Bridge.openLink); dist/lib/release.mjs has the same. */
+    private static final String DOWNLOAD_PAGE = "https://kaichengkou.github.io/tingqiang/";
     private static final Set<String> OPENABLE = new HashSet<>(Arrays.asList(".tqproj", ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".lrc",
         ".mp4", ".m4v", ".mov", ".3gp", ".webm", ".mkv"));
     private static final Map<String, String> HEADERS = new HashMap<>();
@@ -588,6 +590,19 @@ public final class MainActivity extends Activity {
                 return new JSONObject().put("version", versionName()).put("android", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT)
                     .put("webview", webView == null ? "" : webView.versionName).put("device", Build.MANUFACTURER + " " + Build.MODEL).toString();
             } catch (Exception e) { return "{}"; }
+        }
+
+        /**
+         * Opens 听腔's download page in the phone's browser, for 检查更新 and 推荐听腔. Only that page: the app has no
+         * INTERNET permission and stays offline; the browser is what goes online.
+         */
+        @JavascriptInterface public boolean openLink(String url) {
+            if (url == null || !url.startsWith(DOWNLOAD_PAGE)) return false;
+            main.post(() -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)); }
+                catch (ActivityNotFoundException e) { Toast.makeText(MainActivity.this, "这部手机上没有找到浏览器。", Toast.LENGTH_LONG).show(); }
+            });
+            return true;
         }
 
         /** "granted", "prompt", or "denied" once Android no longer shows its question and only Settings can change it. */

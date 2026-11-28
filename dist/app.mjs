@@ -6,7 +6,7 @@ import {firstVocalTime} from './lib/vocal-start.mjs';
 import {lyricCues, firstLyricTime} from './lib/lyric-timeline.mjs';
 import {annotateLine} from './lib/pronunciation.mjs?v=0.4.1';
 import {browserSeparationAllowed} from './lib/limits.mjs';
-import {Studio} from './lib/studio.mjs?v=0.9';
+import {Studio} from './lib/studio.mjs?v=0.10';
 import {PitchOutput} from './lib/pitch-output.mjs';
 import {PitchPool, poolSize} from './lib/pitch-pool.mjs';
 import {transposeHz, takeToReference, referenceToTake} from './lib/training.mjs';
@@ -14,6 +14,14 @@ import {platform, shell} from './lib/shell.mjs';
 import {isVideoFile, extractSound, NoSoundError} from './lib/media-extract.mjs';
 import {FORMATS, convertTrack, encodeMp3, fileName} from './lib/audio-export.mjs';
 import {createGuide, guideSeen, markGuideSeen} from './lib/guide.mjs';
+import {DOWNLOAD_PAGE, RELEASE, releaseIsOld, updateUrl} from './lib/release.mjs';
+import {showLicenses} from './lib/about.mjs';
+import * as projectStore from './lib/project-store.mjs?v=0.10';
+import {createCompactor} from './lib/storage-compact.mjs';
+import {cutSound, cuttable} from './lib/media-cut.mjs';
+import {createLyricEditor} from './lib/lyric-editor.mjs';
+import {makeVideo, videoSupport} from './lib/share-video.mjs';
+import {qrSvg} from './lib/qr.mjs';
 
 const $ = id => document.getElementById(id);
 // In either app the model ships with it and nothing reaches a server; data-desktop holds the wording for both apps,
@@ -135,6 +143,109 @@ function readError(error, video) {
 }
 // The video file itself is never kept: only its sound becomes the recording.
 const AUDIO_LIMIT = 150 * 1024 * 1024, VIDEO_LIMIT = 4 * 1024 ** 3;
+// Longer than this, a recording is trimmed first (lib/media-cut.mjs): it is cut without decoding, so even a two-hour
+// 录像 costs little memory, and only the part being practised is analysed.
+const LONG_SECONDS = 1800;
+const clock = seconds => { const s = Math.max(0, Math.floor(seconds || 0)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, pad = n => String(n).padStart(2, '0'); return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${pad(m)}:${pad(s % 60)}`; };
+const spoken = seconds => { const s = Math.round(seconds || 0), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? `${h} 小时 ${m} 分钟` : m ? `${m} 分 ${s % 60} 秒` : `${s} 秒`; };
+/** The length from the file's own index, without decoding it: a media element reads only what it needs. NaN if unknown. */
+function mediaDuration(blob) {
+  return new Promise(resolve => {
+    const element = document.createElement('audio'), url = URL.createObjectURL(blob);
+    let settled = false;
+    const done = value => { if (settled) return; settled = true; clearTimeout(timer); element.removeAttribute('src'); element.load(); URL.revokeObjectURL(url); resolve(value); };
+    const timer = setTimeout(() => done(NaN), 15000);
+    element.preload = 'metadata'; element.muted = true;
+    element.onloadedmetadata = () => done(Number.isFinite(element.duration) ? element.duration : NaN);
+    element.onerror = () => done(NaN);
+    element.src = url;
+  });
+}
+/** For a recording too long to practise whole: {sound, duration} to cut from. Null when it loads as it is. */
+async function longRecording(file, video) {
+  if (video) {
+    // The video's own index gives its length at once, and its sound is cut straight out of it (lib/media-extract.mjs):
+    // much quicker than going through the extracted sound, which is a file of thousands of slices.
+    const duration = await mediaDuration(file);
+    if (!(duration > LONG_SECONDS)) return null;
+    if (!await cuttable(file)) throw new Error('这段视频超过 30 分钟，这种格式没法直接截取。请先转成 MP4 再导入。');
+    return {sound: file, duration};
+  }
+  const big = file.size > AUDIO_LIMIT, duration = await mediaDuration(file);
+  if (!big && !(duration > LONG_SECONDS)) return null;
+  if (!await cuttable(file)) throw new Error(`这段录音${big ? '太大' : '超过 30 分钟'}，这种格式没法直接截取。请先转成 MP3 再导入。`);
+  return {sound: file, duration};
+}
+/** Lets the person find the 唱段 in a long recording, with the picture when it is a video, then cuts it out. */
+function trimLong(file, video, {sound, duration}) {
+  const dialog = $('trim-dialog'), media = document.createElement(video ? 'video' : 'audio'), title = file.name.replace(/\.[^.]+$/, ''), urls = [];
+  const use = blob => { const url = URL.createObjectURL(blob); urls.push(url); return url; };
+  media.controls = true; media.preload = 'metadata'; media.playsInline = true; media.src = use(video ? file : sound);
+  // A video whose picture this device cannot show still has its sound.
+  if (video) media.onerror = async () => {
+    if (media.dataset.fallback) return;
+    media.dataset.fallback = '1';
+    try { const extracted = await extractSound(file); if (extracted) media.src = use(extracted); } catch {}
+  };
+  $('trim-media').replaceChildren(media);
+  const total = () => Number.isFinite(media.duration) ? media.duration : duration;
+  let start = 0, end = Math.min(total() || 300, 300);
+  const show = () => {
+    const length = end - start;
+    $('trim-intro').textContent = `这段${video ? '视频' : '录音'}${total() ? `有 ${spoken(total())}` : '很长'}，一次最多练 30 分钟。播放或拖动进度条，找到要练的唱段，点「从这里开始」和「到这里结束」。`;
+    $('trim-range').textContent = `从 ${clock(start)} 到 ${clock(end)}，共 ${spoken(length)}`;
+    $('trim-warning').textContent = length > LONG_SECONDS ? '一次最多练 30 分钟，请把这一段选短一些。' : length > 600 ? '超过 10 分钟的一段不能减弱伴奏；听原声、看曲线没有问题。' : '';
+    $('trim-run').disabled = !(length >= 1 && length <= LONG_SECONDS);
+  };
+  $('trim-start').onclick = () => { start = media.currentTime || 0; if (end <= start + 1) end = Math.min(total() || start + 300, start + 300); show(); };
+  $('trim-end').onclick = () => { end = media.currentTime || 0; if (end <= start + 1) start = Math.max(0, end - 300); show(); };
+  media.onloadedmetadata = () => { if (!duration) end = Math.min(total() || 300, 300); show(); };
+  $('trim-status').textContent = '';
+  $('trim-run').onclick = async () => {
+    $('trim-run').disabled = true; $('trim-status').textContent = '正在截取…';
+    try {
+      const cut = await cutSound(sound, start, end, `${title}（${clock(start)}–${clock(end)}）`);
+      if (!cut) throw new Error('这种格式没法直接截取，请先转成 MP3。');
+      dialog.close();
+      await loadRecording(cut, {cut: true, fromVideo: video});
+    } catch (error) { $('trim-status').textContent = `截取失败：${error.message}`; $('trim-run').disabled = false; }
+  };
+  dialog.onclose = () => { media.pause(); media.removeAttribute('src'); media.load(); urls.forEach(url => URL.revokeObjectURL(url)); };
+  show(); dialog.showModal();
+}
+/** The timed lyrics between a and b, moved to start at 0, with their readings; for a practice cut out of this one. */
+function lyricsWithin(a, b) {
+  const timed = state.lyrics.some(line => line.t !== null), lyrics = [], pronOverrides = {};
+  state.lyrics.forEach((line, index) => {
+    if (timed) {
+      if (line.t === null) return;
+      const t = line.t + state.lyricOffset;
+      if (t < a - 0.05 || t >= b) return;
+    }
+    if (state.pronOverrides[index]) pronOverrides[lyrics.length] = state.pronOverrides[index];
+    const shift = value => Math.max(0, value + state.lyricOffset - a);
+    lyrics.push({...line, t: line.t === null ? null : shift(line.t), words: (line.words || []).map(word => ({...word, t: shift(word.t)})), ...(line.end !== undefined ? {end: shift(line.end)} : {})});
+  });
+  return lyrics.length ? {lyrics, pronOverrides, lyricsEdited: !!state.lyricsEdited} : {};
+}
+/** A–B becomes a practice of its own; the one it came from stays as it is. */
+async function cutRange() {
+  const a = state.loopA, b = state.loopB;
+  if (a === null || b === null || b - a < 1) return toast('先用 A、B 选好一段，至少 1 秒。');
+  if (state.loading || studio.busy || state.separation) return toast('请先停止当前处理。');
+  const name = `${state.title}（${clock(a)}–${clock(b)}）`, carried = lyricsWithin(a, b), from = state.title;
+  status('正在截取…');
+  try {
+    let cut = await cutSound(state.tracks.original.blob, a, b, name);
+    if (!cut) {
+      const {channels, sampleRate} = await decodeChannels(state.tracks.original.blob);
+      const first = Math.floor(a * sampleRate), last = Math.min(channels[0].length, Math.ceil(b * sampleRate));
+      cut = new File([await encodeMp3({channels: channels.map(channel => channel.slice(first, last)), sampleRate}, 192)], `${name}.mp3`, {type: 'audio/mpeg'});
+    }
+    await loadRecording(cut, {cut: true, fromVideo: state.fromVideo, ...carried});
+    toast(`已另存为新练习。原来的《${from}》还在练习库里。`, 6000);
+  } catch (error) { status('截取失败'); toast(`截取失败：${error.message}`); }
+}
 // Formats that cannot be copied are decoded whole, and a phone's WebView has far less memory for that than a computer.
 const DECODE_LIMIT = (platform === 'windows' ? 600 : 200) * 1024 * 1024, DECODE_SECONDS = platform === 'android' ? 600 : 1800;
 /** The sound of a video as an audio File: copied out when the container allows (lib/media-extract.mjs), else decoded and saved as MP3. */
@@ -176,10 +287,16 @@ function resetRecording() {
   $('separation-note').textContent = '';
   updateLoop(); updateBeats(); renderLyrics(); dirty = true;
 }
-async function loadRecording(file) {
+async function loadRecording(file, options = {}) {
   if (state.loading || !file) return;
   const video = isVideoFile(file);
-  if (file.size > (video ? VIDEO_LIMIT : AUDIO_LIMIT)) return toast(video ? '请选择小于 4 GB 的视频。' : '请选择小于 150 MB 的音频文件。');
+  if (file.size > VIDEO_LIMIT) return toast(video ? '请选择小于 4 GB 的视频。' : '请选择小于 4 GB 的音频文件。');
+  if (!options.cut) {
+    let long = null;
+    try { long = await longRecording(file, video); } catch (error) { return toast(`无法读取${video ? '视频' : '录音'}：${readError(error, video)}`, 6500); }
+    if (long) return trimLong(file, video, long);
+  }
+  if (!video && file.size > AUDIO_LIMIT) return toast('请选择小于 150 MB 的音频文件。');
   const generation = ++state.generation;
   let loaded = false;
   state.loading = true; state.extracting = video; cancelAnalysis(); readyButtons(); status(video ? '正在从视频中提取声音…' : '正在读取录音…');
@@ -193,13 +310,17 @@ async function loadRecording(file) {
     if (generation !== state.generation) return;
     await studio.beforeNew();
     resetRecording();
-    state.file = sound; state.title = title; state.duration = duration; state.demo = false; state.fromVideo = video;
+    state.file = sound; state.title = title; state.duration = duration; state.demo = false; state.fromVideo = video || !!options.fromVideo;
     installTrack('original', sound); state.waveform = waveform; audio.src = state.tracks.original.url;
     $('filename').textContent = state.title; $('filename').title = file.name;
     $('filemeta').textContent = video ? `${formatTime(duration)} · 从视频提取 · ${megabytes(sound.size)} MB` : `${formatTime(duration)} · ${megabytes(file.size)} MB`;
     $('current-recording').hidden = false; $('duration').textContent = formatTime(duration);
     status(video ? '已从视频中提取声音' : '录音已就绪');
     studio.newProject(); loaded = true;
+    if (options.lyrics?.length) {
+      state.lyrics = options.lyrics; state.pronOverrides = options.pronOverrides || {}; state.lyricsEdited = !!options.lyricsEdited; renderLyrics();
+      $('lyrics-type').textContent = '唱词'; $('lyrics-hint').textContent = '唱词随选段一起截了过来。';
+    }
     if (video) toast('已从视频中提取声音。要单独保存，点「存成 MP3」。');
   } catch (error) { status('读取失败，可换一个文件重试。'); toast(`无法读取${video ? '视频' : '录音'}：${readError(error, video)}`, 6500); }
   finally { if (generation === state.generation) { state.loading = false; state.extracting = false; readyButtons(); dirty = true; } }
@@ -325,7 +446,7 @@ async function loadStem(file, kind) {
     if (state.mode === kind) await switchMode('original');
     installTrack(kind, file); readyButtons();
     if (kind === 'vocals') { $('analysis-source').value = 'vocals'; status('人声已导入，点击重新分析更新曲线。'); }
-    toast(`${modeNames[kind]}已导入`);
+    toast(`${modeNames[kind]}已导入`); compactor.soon(8000);
   } catch (error) { $('stem-status').textContent = error.message; toast(error.message); }
 }
 async function switchMode(mode) {
@@ -410,6 +531,7 @@ function updateLoop() {
   $('a-time').textContent = state.loopA === null ? '—' : formatTime(state.loopA, true);
   $('b-time').textContent = state.loopB === null ? '—' : formatTime(state.loopB, true);
   $('clear-loop').hidden = state.loopA === null && state.loopB === null;
+  $('cut-range').hidden = state.loopA === null || state.loopB === null;
   $('loop-button').classList.toggle('active', state.looping);
   $('loop-button').setAttribute('aria-pressed', String(state.looping));
   document.querySelector('.loop-dot').classList.toggle('active', state.looping);
@@ -596,7 +718,7 @@ function renderLyrics() {
   if (!state.lyrics.length) {
     const empty = document.createElement('div'); empty.className = 'lyrics-empty';
     const title = document.createElement('span'); title.textContent = '字随声走，腔随字转。';
-    const hint = document.createElement('p'); hint.textContent = '支持 .lrc / .txt；纯文本可边听边为每句标记时间。';
+    const hint = document.createElement('p'); hint.textContent = '支持 .lrc / .txt；也可以点「编辑唱词」，粘贴唱词后边听边打点。';
     empty.append(title, hint); list.append(empty); renderSubtitle(-1); applySubtitleVisibility(); return;
   }
   state.lyrics.forEach((line, index) => {
@@ -611,7 +733,7 @@ function renderLyrics() {
     stamp.innerHTML = '<svg><use href="#i-clock"/></svg>';
     stamp.onclick = () => {
       if (!state.tracks.original) return toast('请先导入对应录音。');
-      line.t = Math.max(0, visualTime() - state.lyricOffset); line.words = []; delete line.end; renderLyrics(); $('lyrics-type').textContent = '手动校准'; toast(`已标记到 ${formatTime(visualTime(), true)}`);
+      line.t = Math.max(0, visualTime() - state.lyricOffset); line.words = []; delete line.end; state.lyricsEdited = true; renderLyrics(); $('lyrics-type').textContent = '手动校准'; toast(`已标记到 ${formatTime(visualTime(), true)}`);
     };
     const edit = document.createElement('button'); edit.className = 'text-button edit-reading'; edit.textContent = '校音'; edit.title = '按本唱段校订字音'; edit.onclick = () => openPronunciation(index);
     row.append(time, text, edit, stamp); list.append(row); state.lyricNodes.push({row, words: content.words});
@@ -717,7 +839,7 @@ async function importLyrics(file) {
     try { text = new TextDecoder('utf-8', {fatal: true}).decode(bytes); } catch { text = new TextDecoder('gb18030').decode(bytes); }
     const lines = parseLyrics(text);
     if (!lines.length) throw new Error('没有找到可用唱词。');
-    state.lyrics = lines; state.lyricOffset = 0; state.pronOverrides = {}; renderLyrics();
+    state.lyrics = lines; state.lyricOffset = 0; state.pronOverrides = {}; state.lyricsEdited = false; renderLyrics();
     const timed = lines.filter(line => line.t !== null).length, words = lines.some(line => line.words.length);
     $('lyrics-type').textContent = words ? '逐字 LRC' : timed ? '逐句 LRC' : '纯文本';
     $('lyrics-hint').textContent = timed ? '按文件时间同步；点击唱词定位，时钟按钮可重新标记。' : '播放到每句开始时，点击右侧时钟标记。未标记的句子不猜时间。';
@@ -829,7 +951,7 @@ async function separate() {
     if (generation !== state.generation || state.separation !== pending) return;
     for (const track of tracks) installTrack(track.kind, track.blob);
     $('analysis-source').value = 'vocals'; message('分离完成，开始分析人声曲线。');
-    $('settings-dialog').close(); toast('人声与伴奏已就绪'); state.separation = null; readyButtons(); await analyze();
+    $('settings-dialog').close(); toast('人声与伴奏已就绪'); state.separation = null; readyButtons(); await analyze(); compactor.soon();
   } catch (error) {
     if (generation === state.generation) { message(error.name === 'AbortError' ? '分离已取消。' : `分离失败：${error.message}`); if (error.name !== 'AbortError') toast(error.message, 7000); }
     if (pending.id) fetch(`${pending.backend}/api/jobs/${pending.id}`, {method: 'DELETE'}).catch(() => {});
@@ -919,7 +1041,7 @@ async function separateInBrowser() {
     $('browser-separation-status').textContent = '分离完成。人声与伴奏已就绪，可切换原声对照。';
     $('separation-note').textContent = '已减弱伴奏';
     $('settings-dialog').close(); await switchMode('vocals');
-    toast('人声和伴奏已分开，可以点「导出」保存。正在更新唱腔曲线。', 5500); await analyze();
+    toast('人声和伴奏已分开，可以点「导出」保存。正在更新唱腔曲线。', 5500); await analyze(); compactor.soon();
   } catch (error) {
     if (generation === state.generation && (!state.separation || state.separation === pending)) {
       const message = error.name === 'AbortError' ? '分离已取消，原录音仍可使用。' : `分离未完成：${error.message}`;
@@ -978,13 +1100,91 @@ async function savePcm(channels, sampleRate, suffix) {
   return studio.download(blob, fileName(state.title, suffix, ext));
 }
 
+// Saved separations and takes shrink to MP3 whenever nothing heavier is running (lib/storage-compact.mjs).
+const compactor = createCompactor({store: projectStore,
+  idle: () => !state.loading && !state.separation && !state.exporting && !state.extracting && !state.sharing && !state.analysisRun && !studio?.busy && document.visibilityState === 'visible'});
 studio = new Studio({state, audio, $, pool, analyze, decodeAt, audioOverview, installTrack, resetRecording, monoSamples,
   updateCurve, updateBeats, updateLoop, updatePlayIcon, renderLyrics, readyButtons, seek, startPlayback,
   switchMode, ensureAudioGraph, firstVocalTime, toast, status, savePcm, soundOf: async file => (await soundOf(file, file.name.replace(/\.[^.]+$/, ''))).file,
-  isVideoFile, invalidate: () => { dirty = true; }});
+  isVideoFile, invalidate: () => { dirty = true; }, stored: () => compactor.soon(), version: RELEASE.version});
 
 // Interface events.
 $('import-audio').onclick = () => $('audio-input').click();
+$('cut-range').onclick = cutRange;
+const lyricEditor = createLyricEditor($('lyric-editor'), {
+  state, audio, seek, now: () => visualTime(), toast,
+  async play() {
+    if (!state.tracks.original) return toast('先导入录音，才能边听边打点。');
+    studio.stopPractice();
+    if (state.listening === 'take') studio.stopTakePlayback();
+    if (audio.paused) try { await startPlayback(); } catch (error) { toast(`播放失败：${error.message}`); }
+  },
+  pause: () => audio.pause(),
+  download: (blob, name) => studio.download(blob, name),
+  apply(lines) {
+    // Readings stay with the lines whose words did not change.
+    const overrides = {};
+    lines.forEach((line, index) => { if (line.from >= 0 && state.pronOverrides[line.from]) overrides[index] = state.pronOverrides[line.from]; });
+    state.lyrics = lines.map(({text, t, words, end}) => ({text, t, words: words || [], ...(end !== undefined ? {end} : {})}));
+    state.lyricOffset = 0; state.pronOverrides = overrides; state.lyricsEdited = true;
+    renderLyrics();
+    const timed = lines.filter(line => line.t !== null).length;
+    $('lyrics-type').textContent = !lines.length ? '尚未导入' : timed ? '手动校准' : '纯文本';
+    $('lyrics-hint').textContent = '唱词是自己编辑的，可以随时再点「编辑唱词」修改。';
+    toast(!lines.length ? '唱词已清空。' : timed === lines.length ? `唱词已更新，${lines.length} 句都有时间了。` : `唱词已更新：${timed} / ${lines.length} 句有时间，没标的可以再去打点。`, 5000);
+  },
+});
+// 分享: a take as a video for a teacher, the practice as a package for a friend, or the download page's QR code.
+const MAX_VIDEO_SECONDS = 120;
+function openShare() {
+  const scene = studio.shareScene();
+  $('share-video').disabled = !scene; $('share-video-options').hidden = true; $('share-qr').hidden = true;
+  $('share-video-note').textContent = scene
+    ? `把「${scene.take.title}」做成竖屏短视频：红线是原唱，蓝线是你唱的，跟着声音一点点画出来。发微信、朋友圈都能直接播。`
+    : '先点一句唱词，用「跟着伴奏唱」录一遍，再来这里做视频。';
+  $('share-package').disabled = !state.tracks.original;
+  $('share-dialog').showModal();
+}
+$('share-button').onclick = openShare;
+$('share-video').onclick = async () => {
+  const support = await videoSupport();
+  if (!support.ok) { $('share-video-note').textContent = `${support.reason}可以在「录音对照」里点「下载合成」，发 MP3 录音。`; $('share-video').disabled = true; return; }
+  const scene = studio.shareScene();
+  $('share-backing').checked = !!scene?.hasBacking; $('share-video-options').hidden = false; $('share-busy').hidden = true; $('share-video-run').disabled = false;
+};
+$('share-video-run').onclick = async () => {
+  const scene = studio.shareScene();
+  if (!scene || state.sharing) return;
+  const controller = new AbortController(), progress = $('share-progress');
+  state.sharing = controller; $('share-video-run').disabled = true; $('share-busy').hidden = false;
+  const report = (text, value) => { $('share-status').textContent = text; progress.value = value; };
+  try {
+    report('正在准备声音…', 0.02);
+    const sound = await studio.mixedTake($('share-backing').checked), duration = Math.min(scene.duration, MAX_VIDEO_SECONDS);
+    const day = new Date(), date = `${day.getFullYear()}年${day.getMonth() + 1}月${day.getDate()}日`;
+    const blob = await makeVideo({title: state.title, lyric: scene.lyric || scene.take.title, duration, reference: scene.reference, sung: scene.sung, date}, sound,
+      {signal: controller.signal, onProgress: value => report(`正在做视频 · ${Math.round(value * 100)}%`, value)});
+    report('正在保存…', 0.98);
+    if (await studio.download(blob, fileName(state.title, `${scene.take.title}-对照`, 'mp4'))) {
+      toast(scene.duration > MAX_VIDEO_SECONDS ? `视频做好了，只截了前 2 分钟（${megabytes(blob.size)} MB）。` : `视频做好了（${megabytes(blob.size)} MB），可以发给老师了。`, 6000);
+      $('share-dialog').close();
+    }
+  } catch (error) { if (error.name !== 'AbortError') toast(`视频没有做成：${error.message}`, 7000); }
+  finally { state.sharing = null; $('share-busy').hidden = true; $('share-video-run').disabled = false; }
+};
+$('share-cancel').onclick = () => state.sharing?.abort();
+$('share-dialog').addEventListener('close', () => state.sharing?.abort());
+$('share-package').onclick = async () => {
+  $('share-dialog').close();
+  if (await studio.export({stems: false})) toast('练习包做好了。社友用听腔打开它，就能练这一段。', 6000);
+};
+$('share-app').onclick = () => {
+  // Our own markup, made by lib/qr.mjs: drawn inline, so it shows offline and under every app's content policy.
+  $('share-qr-code').innerHTML = qrSvg(DOWNLOAD_PAGE); $('share-qr-url').textContent = DOWNLOAD_PAGE.replace(/^https:\/\//, '').replace(/\/$/, '');
+  $('share-qr').hidden = false;
+};
+$('share-open-page').onclick = () => openDownloadPage(DOWNLOAD_PAGE);
+$('edit-lyrics').onclick = () => { if (studio.busy) return toast('录音或处理中，结束后再编辑唱词。'); lyricEditor.open(); };
 $('audio-input').onchange = event => { const file = event.target.files[0]; event.target.value = ''; if (file) loadRecording(file); };
 for (const name of ['dragenter', 'dragover']) $('import-audio').addEventListener(name, event => { event.preventDefault(); $('import-audio').classList.add('dragging'); });
 $('import-audio').addEventListener('dragleave', () => $('import-audio').classList.remove('dragging'));
@@ -1085,6 +1285,19 @@ $('lyrics-input').onchange = event => { const file = event.target.files[0]; even
 for (const id of ['settings-button', 'source-button']) $(id).onclick = () => $('settings-dialog').showModal();
 $('help-button').onclick = () => $('help-dialog').showModal();
 $('guide-again').onclick = () => { $('help-dialog').close(); guide.open(); };
+$('about-version').textContent = `v${RELEASE.version}`;
+/** 检查更新 and 推荐听腔: the download page, in the system browser. */
+function openDownloadPage(url = updateUrl(platform)) {
+  if (shell?.openLink) { if (!shell.openLink(url)) toast('打不开浏览器。'); return; }
+  // In the Windows client this is handed to the default browser (desktop/main.mjs); in a browser it opens a tab.
+  window.open(url, '_blank', 'noopener');
+}
+$('check-update').onclick = () => openDownloadPage();
+if (releaseIsOld()) {
+  for (const id of ['help-button', 'check-update']) $(id).classList.add('update-due');
+  $('update-note').textContent = `这个版本是 ${RELEASE.date} 发布的，已经两个多月了，可能有新版本。检查更新会用浏览器打开下载页；听腔自己不联网。`;
+}
+$('open-licenses').onclick = () => { $('help-dialog').close(); showLicenses($('licenses-dialog')); $('licenses-dialog').showModal(); };
 document.querySelectorAll('.close-dialog').forEach(button => button.onclick = () => button.closest('dialog').close());
 document.querySelectorAll('dialog').forEach(dialog => dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } }));
 $('import-vocals').onclick = () => { stemKind = 'vocals'; $('stem-input').click(); };
@@ -1161,6 +1374,7 @@ const guide = createGuide({dialog: $('guide-dialog'), onDemo: {available: () => 
   {target: '#singalong-button', title: '唱一遍，对照看', text: '戴上耳机，点一句唱词，再点「跟着伴奏唱」。唱完会出现蓝线，和红线一比，就知道哪里唱偏了。'},
 ]});
 const restored = studio.init();
+restored.then(() => { compactor.soon(15000); setTimeout(() => studio.remindBackup(), 20000); });
 let opening = 0;
 if (shell) shell.onOpenFile(async ({name, url}) => {
   opening++;
@@ -1192,7 +1406,7 @@ if (platform === 'android') {
   // While something should carry on behind the lock screen, the phone keeps the app awake and its notification says what.
   let reported = '';
   setInterval(() => {
-    const processing = state.separation ? $('separation-note').textContent.replace(/（[^）]*）/g, '') || '正在减弱伴奏' : state.exporting ? '正在导出音频' : state.extracting ? '正在从视频中提取声音' : state.analysisRun ? '正在分析唱腔' : '';
+    const processing = state.separation ? $('separation-note').textContent.replace(/（[^）]*）/g, '') || '正在减弱伴奏' : state.exporting ? '正在导出音频' : state.sharing ? '正在做对照视频' : state.extracting ? '正在从视频中提取声音' : state.analysisRun ? '正在分析唱腔' : '';
     const playing = state.capture ? '正在录音' : state.practice ? `逐句练习 · ${state.title}` : !audio.paused || !takeAudio.paused ? `正在播放 · ${state.title}` : '';
     const kind = processing ? 'processing' : playing ? 'playing' : '', text = processing || playing;
     if (`${kind}|${text}` !== reported) { reported = `${kind}|${text}`; shell.setBusy(kind, text); }
@@ -1202,4 +1416,4 @@ if (platform === 'android') {
 }
 window.addEventListener('beforeunload', event => { if (state.capture || state.separation || state.exporting) event.preventDefault(); });
 // Release browser-only recordings when leaving; no audio is persisted by the frontend.
-window.addEventListener('pagehide', event => { cancelAnalysis(); cancelSeparation(); state.exporting?.controller.abort(); if (!event.persisted) { pool.dispose(); studio.dispose(); revokeTracks(); state.playbackContext?.close().catch(() => {}); } });
+window.addEventListener('pagehide', event => { cancelAnalysis(); cancelSeparation(); state.exporting?.controller.abort(); if (!event.persisted) { compactor.stop(); pool.dispose(); studio.dispose(); revokeTracks(); state.playbackContext?.close().catch(() => {}); } });

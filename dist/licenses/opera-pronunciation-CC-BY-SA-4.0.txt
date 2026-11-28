@@ -1,0 +1,17 @@
+京剧尖团字与上口字表（dist/data/opera-pronunciation.json）
+
+由 kaichengkou 根据公开资料整理。
+
+本字表以「知识共享 署名-相同方式共享 4.0 国际」许可协议（CC BY-SA 4.0）授权：
+https://creativecommons.org/licenses/by-sa/4.0/deed.zh-hans
+许可协议全文：https://creativecommons.org/licenses/by-sa/4.0/legalcode.zh-hans
+
+你可以自由复制、分发、修改这份字表，包括用于商业目的，但要：
+- 署名：注明出自听腔的「京剧尖团字与上口字表」，整理者 kaichengkou，并附上许可协议的链接；
+- 标明改动：如果改过，说明改了什么；
+- 相同方式共享：改过的版本也要用 CC BY-SA 4.0 或兼容的许可协议发布。
+
+字表按「现状」提供，不保证每个字的读法、韵部和调类都准确，也不承担由此产生的任何责任。
+各个字怎么念属于事实本身，不受版权保护；本许可针对的是这份字表的选字、编排和注释。
+
+本字表在听腔程序里与 GPL-3.0 的代码一起分发。按知识共享组织的兼容性声明，CC BY-SA 4.0 的内容可以并入 GPL-3.0 的作品。

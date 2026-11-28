@@ -1,5 +1,14 @@
 # 开源来源与算法参考
 
+听腔本身按 GNU 通用公共许可证第 3 版或（由你选择）任何更新的版本（GPL-3.0-or-later）发布，全文见仓库根目录的 `LICENSE`。下面列出的第三方组件各自保留原来的许可。App 里的「快捷使用」→「开源许可与致谢」列出了随程序分发的各个组件，可以在里面查看许可全文。
+
+## 现状（2026-11-19 核对）
+
+- **分离模型 UVR-MDX-NET Karaoke 2**：来自 Ultimate Vocal Remover（UVR），由 UVR 核心开发者 Anjok07、aufr33 训练。
+  - UVR 的 README 写明，其代码按 MIT 许可发布；第三方应用的开发者使用其模型时，请遵守 MIT 许可，署名 UVR 及其开发者。听腔据此署名，见 `licenses/uvr-MIT.txt`。UVR 仓库根目录的 LICENSE 文件已于 2022 年删除，这份文件里的 MIT 文本取自删除前的最后一版。
+  - 文件核对：按 UVR 自己识别模型的方式（取文件最后 10000×1024 字节算 MD5），这份文件的值与 UVR 官方 `model_data.json` 里卡拉 OK 模型的条目一致，参数也相同。所以它就是 UVR 发布的那个模型，不是别人改过的版本。下文 v0.3、v0.7、v0.8 各节里「公开分发前要再确认」的提醒，到此已经处理完。
+- **京剧尖团字与上口字表**（`dist/data/opera-pronunciation.json`）：由 kaichengkou 根据公开资料整理，按 CC BY-SA 4.0 授权，见 `licenses/opera-pronunciation-CC-BY-SA-4.0.txt`。下文 v0.4 一节称它「未附明确的开放许可」，那是整理者确认授权之前的记录。
+
 - **Demucs 4.0.1**：https://github.com/facebookresearch/demucs ，MIT License，Meta Platforms, Inc. and affiliates。仅在用户选择本地增强服务时安装并运行；前端包不包含模型权重或第三方模型代码。使用其官方 `htdemucs` 预训练模型，首次运行从上游下载。许可副本见 `licenses/demucs-MIT.txt`。
 - **PyTorch / torchaudio**：https://pytorch.org/ ，各自 BSD 风格许可证；作为可选分离依赖安装。
 - **SoundFile**：https://github.com/bastibe/python-soundfile ，BSD-3-Clause；系统／wheel 所带 libsndfile 使用 LGPL，见上游分发声明。

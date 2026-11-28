@@ -97,23 +97,45 @@ run(java, ['-cp', join(buildTools, 'lib', 'd8.jar'), 'com.android.tools.r8.D8', 
 run(jar, ['--update', '--no-manifest', '--file', unsigned, '-C', join(out, 'stage'), '.']);
 run(zipalign, ['-P', '16', '-f', '4', unsigned, aligned]);
 
-// A development key unless a release key is given. Phones only update an app signed with the same key, so a published
-// app must keep using one release key forever: see README.md.
+// Phones only update an app signed with the same key, so every published APK is signed with 听腔's one release key,
+// forever: docs/android-signing.md. Debug builds use it too when it is here, so they install over the published app.
+// The key's alias is still "development": it began as the development key, and the alias is not part of the signature.
+function savedPassword(file) {
+  // Encrypted with Windows DPAPI, so only this Windows account can read it back.
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `$s = Get-Content -LiteralPath '${file}' | ConvertTo-SecureString; [Console]::Out.Write((New-Object System.Net.NetworkCredential('', $s)).Password)`], {encoding: 'utf8'});
+  if (result.status !== 0 || !result.stdout) throw new Error(`Cannot read the saved signing password ${file}. See docs/android-signing.md.`);
+  return result.stdout;
+}
 function signingKey() {
+  const alias = process.env.TINGQIANG_KEY_ALIAS || 'development', password = process.env.TINGQIANG_KEYSTORE_PASSWORD;
   if (process.env.TINGQIANG_KEYSTORE) {
-    return {file: process.env.TINGQIANG_KEYSTORE, alias: process.env.TINGQIANG_KEY_ALIAS || 'tingqiang', password: ['--ks-pass', 'env:TINGQIANG_KEYSTORE_PASSWORD']};
+    if (!password) throw new Error('TINGQIANG_KEYSTORE is set, TINGQIANG_KEYSTORE_PASSWORD is not.');
+    return {file: process.env.TINGQIANG_KEYSTORE, alias, password};
   }
-  const file = join(toolchain, 'keys', 'development.jks');
-  if (!existsSync(file)) {
-    mkdirSync(dirname(file), {recursive: true});
-    run(keytool, ['-genkeypair', '-keystore', file, '-storepass', 'android', '-keypass', 'android', '-alias', 'development', '-keyalg', 'RSA',
-      '-keysize', '3072', '-validity', '10000', '-dname', 'CN=TingQiang development build']);
+  const file = join(toolchain, 'keys', 'tingqiang-release.jks'), saved = join(toolchain, 'keys', 'tingqiang-release.password');
+  if (existsSync(file)) {
+    if (password) return {file, alias, password};
+    if (windows && existsSync(saved)) return {file, alias, password: savedPassword(saved)};
+    throw new Error(`Set TINGQIANG_KEYSTORE_PASSWORD to the password of ${file}. See docs/android-signing.md.`);
   }
-  return {file, alias: 'development', password: ['--ks-pass', 'pass:android']};
+  // Never quietly make a new key for an APK meant for phones: it could not update any installed 听腔.
+  if (!debug && process.env.TINGQIANG_ALLOW_THROWAWAY_KEY !== '1') {
+    throw new Error(`听腔's release key is missing: ${file}. Restore it from its backup (docs/android-signing.md); a new key cannot update installed apps.`);
+  }
+  const throwaway = join(toolchain, 'keys', 'throwaway.jks');
+  if (!existsSync(throwaway)) {
+    mkdirSync(dirname(throwaway), {recursive: true});
+    run(keytool, ['-genkeypair', '-keystore', throwaway, '-storepass', 'android', '-keypass', 'android', '-alias', 'throwaway', '-keyalg', 'RSA',
+      '-keysize', '3072', '-validity', '10000', '-dname', 'CN=TingQiang throwaway test key']);
+  }
+  console.warn('Signed with a throwaway key: this APK cannot update an installed 听腔.');
+  return {file: throwaway, alias: 'throwaway', password: 'android'};
 }
 const key = signingKey(), apk = join(out, debug ? 'tingqiang-debug.apk' : 'tingqiang.apk');
 const apksigner = ['-jar', join(buildTools, 'lib', 'apksigner.jar')];
-run(java, [...apksigner, 'sign', '--ks', key.file, '--ks-key-alias', key.alias, ...key.password, '--out', apk, aligned]);
+run(java, [...apksigner, 'sign', '--ks', key.file, '--ks-key-alias', key.alias, '--ks-pass', 'env:TINGQIANG_SIGNING_PASSWORD', '--out', apk, aligned],
+  {env: {...process.env, JAVA_HOME: jdk, TINGQIANG_SIGNING_PASSWORD: key.password}});
 run(java, [...apksigner, 'verify', apk]);
 console.log(`Built ${apk} (${(statSync(apk).size / 1e6).toFixed(1)} MB, version ${version} / ${versionCode}${debug ? ', debuggable' : ''})`);
 

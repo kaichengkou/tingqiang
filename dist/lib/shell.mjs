@@ -31,6 +31,8 @@ function androidShell() {
   return {
     onOpenFile(callback) { globalThis.__tingqiangOpen = (name, url) => callback({name, url}); android.ready(); },
     microphoneAccess: async () => android.microphoneAccess(),
+    /** Hands 听腔's download page to the phone's browser; false when the app would not (any other address). */
+    openLink(url) { try { return android.openLink(url); } catch { return false; } },
     openMicrophoneSettings: () => android.openMicrophoneSettings(),
     /** The back button asks the page first; true means the page used it (closed a dialog, stopped a recording). */
     onBack(handler) { back = handler; },

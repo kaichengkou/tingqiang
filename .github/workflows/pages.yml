@@ -1,0 +1,37 @@
+# 听腔的下载页（site/），由 GitHub Pages 发布到 https://kaichengkou.github.io/tingqiang/ 。
+# App 里的「检查更新」打开的就是这个页面。site/ 有改动推到 main 时自动发布，也可以在 Actions 页面手动运行。
+# 第一次用之前，要在仓库的 Settings → Pages 里把 Source 设为 GitHub Actions。
+name: 下载页
+
+on:
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: 发布下载页
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 检查版本信息
+        run: node -e "const r = require('./site/releases.json'); if (!r.releases?.[0]?.version) process.exit(1); console.log('最新版本', r.releases[0].version)"
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v5

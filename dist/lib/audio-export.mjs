@@ -37,11 +37,14 @@ export function sniff(bytes) {
   return at + 2 <= bytes.length && bytes[at] === 0xff && (bytes[at + 1] & 0xe6) === 0xe2 ? 'mp3' : '';
 }
 
-/** MP3 from {channels, sampleRate} or {wav: Blob}; onProgress gets 0–1. Aborting the signal stops the worker. */
+/**
+ * MP3 from {channels, sampleRate} or {wav: Blob}, either with an optional skip (samples left out at the start).
+ * onProgress gets 0–1. Aborting the signal stops the worker.
+ */
 export function encodeMp3(input, kbps, {onProgress, signal} = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new DOMException('已取消', 'AbortError'));
-    const worker = new Worker(new URL('../mp3-worker.js?v=0.9', import.meta.url));
+    const worker = new Worker(new URL('../mp3-worker.js?v=0.10', import.meta.url));
     const finish = () => { worker.terminate(); signal?.removeEventListener('abort', abort); };
     const abort = () => { finish(); reject(new DOMException('已取消', 'AbortError')); };
     signal?.addEventListener('abort', abort, {once: true});

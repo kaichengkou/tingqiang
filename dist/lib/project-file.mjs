@@ -34,8 +34,11 @@ function cleanProject(p) {
   }
   const loopA = finite(p.loopA, 0, p.duration) ? p.loopA : null;
   const loopB = loopA !== null && finite(p.loopB, loopA + 0.15, p.duration) ? p.loopB : null;
-  return {schema: 1, id: crypto.randomUUID(), title: p.title.slice(0, 180), filename: String(p.filename || '').slice(0, 220), duration: p.duration,
-    updatedAt: Date.now(), hasVocals: !!p.hasVocals, demo: !!p.demo, fromVideo: !!p.fromVideo, position: bounded(p.position, 0, p.duration),
+  // An imported practice gets an id of its own; sourceId remembers the one it was first copied from, so restoring the
+  // same backup twice can tell that it is already here.
+  const sourceId = [p.sourceId, p.id].find(id => typeof id === 'string' && /^[a-z0-9-]{1,80}$/i.test(id)) || null;
+  return {schema: 1, id: crypto.randomUUID(), sourceId, title: p.title.slice(0, 180), filename: String(p.filename || '').slice(0, 220), duration: p.duration,
+    updatedAt: Date.now(), hasVocals: !!p.hasVocals, demo: !!p.demo, fromVideo: !!p.fromVideo, lyricsEdited: !!p.lyricsEdited, position: bounded(p.position, 0, p.duration),
     mode: ['original', 'vocals', 'accompaniment'].includes(p.mode) ? p.mode : 'original', analysis: analysis(p.analysis, p.duration),
     analysisSource: p.analysisSource === 'vocals' ? 'vocals' : 'original', beats: p.beats && finite(p.beats.bpm, 20, 300) ? {bpm: p.beats.bpm, kind: p.beats.kind === 'manual' ? 'manual' : 'estimated', times: (p.beats.times || []).filter(t => finite(t, 0, p.duration)).slice(0, 20000)} : null,
     yRange: Array.isArray(p.yRange) && p.yRange.length === 2 && finite(p.yRange[0], 0, 120) && finite(p.yRange[1], p.yRange[0] + 1, 140) ? p.yRange : [48, 84],
@@ -67,4 +70,43 @@ export async function importProjectFile(file) {
   if (position !== file.size || !seen.has('original') || project.takes.some(t => !seen.has(`take:${t.id}`))) throw new Error('练习包音源不完整。');
   project.hasVocals = seen.has('vocals');
   return {project, assets};
+}
+
+// A backup is several practice packages in one file, behind a short list of what is inside, so the person can choose
+// which ones to restore before anything is read. It keeps the .tqproj name: one kind of file to send and open.
+const BACKUP_MAGIC = new TextEncoder().encode('TQBAK01\n'), MAX_BACKUP = 4 * 1024 * 1024 * 1024;
+/** entries: [{project, assets}]; info: {createdAt, app, includeStems}. */
+export async function exportBackupFile(entries, info) {
+  const packages = await Promise.all(entries.map(entry => exportProjectFile(entry.project, entry.assets)));
+  const projects = [];
+  let offset = 0;
+  entries.forEach(({project}, i) => {
+    projects.push({offset, size: packages[i].size, id: project.id, sourceId: project.sourceId || null, title: project.title, duration: project.duration,
+      takes: project.takes?.length || 0, hasVocals: !!project.hasVocals});
+    offset += packages[i].size;
+  });
+  const manifest = new TextEncoder().encode(JSON.stringify({kind: 'tingqiang-backup', ...info, projects}));
+  const size = new Uint8Array(4); new DataView(size.buffer).setUint32(0, manifest.length, true);
+  return new Blob([BACKUP_MAGIC, size, manifest, ...packages], {type: 'application/octet-stream'});
+}
+/** null for a single practice package; otherwise {info, items: [{id, sourceId, title, duration, takes, hasVocals, blob}]}. */
+export async function readBackup(file) {
+  if (file.size < 12) return null;
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  if (!BACKUP_MAGIC.every((b, i) => b === header[i])) return null;
+  if (file.size > MAX_BACKUP) throw new Error('备份文件太大。');
+  const length = new DataView(header.buffer).getUint32(8, true);
+  if (length > MAX_META || length + 12 > file.size) throw new Error('备份文件头部损坏。');
+  let manifest; try { manifest = JSON.parse(await file.slice(12, 12 + length).text()); } catch { throw new Error('备份文件信息损坏。'); }
+  if (manifest?.kind !== 'tingqiang-backup' || !Array.isArray(manifest.projects) || manifest.projects.length > 500) throw new Error('备份文件格式不支持。');
+  const start = 12 + length, items = [];
+  let expected = 0;
+  for (const p of manifest.projects) {
+    if (!finite(p.offset, 0, file.size) || p.offset !== expected || !Number.isInteger(p.size) || p.size < 12 || start + p.offset + p.size > file.size) throw new Error('备份文件内容不完整。');
+    expected += p.size;
+    items.push({id: typeof p.id === 'string' ? p.id.slice(0, 80) : '', sourceId: typeof p.sourceId === 'string' ? p.sourceId.slice(0, 80) : null, title: String(p.title || '练习').slice(0, 180),
+      duration: bounded(p.duration, 0, 7200), takes: bounded(p.takes, 0, 40), hasVocals: !!p.hasVocals, blob: file.slice(start + p.offset, start + p.offset + p.size)});
+  }
+  if (start + expected !== file.size) throw new Error('备份文件内容不完整。');
+  return {info: {createdAt: bounded(manifest.createdAt, 0, 1e15), app: String(manifest.app || '').slice(0, 20), includeStems: !!manifest.includeStems}, items};
 }

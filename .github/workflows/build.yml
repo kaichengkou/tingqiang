@@ -118,8 +118,13 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.jks"
             echo "TINGQIANG_KEYSTORE=$RUNNER_TEMP/signing.jks" >> "$GITHUB_ENV"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            # A published APK signed with any other key could never update the 听腔 already on people's phones.
+            echo "::error::仓库没有设置 ANDROID_KEYSTORE_BASE64，不能发布：别的密钥签名的 APK 无法覆盖安装手机上已有的听腔。"
+            exit 1
           else
             echo "::warning::仓库没有设置 ANDROID_KEYSTORE_BASE64，这次的 APK 用一次性密钥签名，不能覆盖安装手机上已有的听腔。"
+            echo "TINGQIANG_ALLOW_THROWAWAY_KEY=1" >> "$GITHUB_ENV"
           fi
       - name: 构建
         env:
@@ -148,6 +153,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: upload
@@ -157,13 +163,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          cat > notes.md <<EOF
+          # What is new comes from the download page's list (site/releases.json), so the two always agree.
+          node -e "const r = require('./site/releases.json').releases.find(r => r.version === process.argv[1]); if (r) console.log(['## 这个版本的新内容', '', ...r.notes.map(n => '- ' + n), ''].join('\n'))" "$version" > notes.md
+          cat >> notes.md <<EOF
           ## 下载
 
           - **Windows 电脑**：下载 \`TingQiang-Setup-$version.exe\`，双击安装。安装程序没有数字签名，Windows 可能提示「已保护你的电脑」，点「更多信息」→「仍要运行」。
           - **安卓手机**：下载 \`TingQiang-$version.apk\`，在手机上打开安装；第一次需要允许「安装未知应用」。需要 Android 8.0 以上的 64 位手机。
 
-          两个安装包都由 GitHub Actions 从这个版本的源码构建。
+          两个安装包都由 GitHub Actions 从这个版本的源码构建。手机上也可以打开下载页 https://kaichengkou.github.io/tingqiang/ ，有图文安装步骤和二维码。
           EOF
           assets=("upload/TingQiang-Setup-$version.exe#听腔 Windows 安装程序 $version" "upload/TingQiang-$version.apk#听腔 安卓 App $version")
           # The release may already exist if it was created on the website together with its tag; then only add the files.

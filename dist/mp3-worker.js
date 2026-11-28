@@ -2,7 +2,8 @@
 // The encoder is lamejs 1.2.1 (LGPL-3.0), kept unmodified in its own file: licenses/lamejs-LGPL-3.0.txt.
 // A classic worker, because lamejs is a plain script that defines a global, not a module.
 //
-// Input, as one message: {kbps, channels: [Float32Array, ...], sampleRate} or {kbps, wav: Blob}.
+// Input, as one message: {kbps, channels: [Float32Array, ...], sampleRate} or {kbps, wav: Blob}, plus an optional skip:
+// that many samples are left out at the start (lib/storage-compact.mjs uses it to cancel the MP3 delay).
 // A 16-bit WAV is read a piece at a time, so a long separated track is never held in memory a second time.
 // Replies: {type: 'progress', value} now and then, then {type: 'done', blob} or {type: 'error', message}.
 'use strict';
@@ -32,7 +33,7 @@ function wavLayout(view, size) {
   throw new Error('WAV 文件缺少音频数据');
 }
 
-async function encode({kbps, channels, sampleRate, wav}) {
+async function encode({kbps, channels, sampleRate, wav, skip = 0}) {
   let layout = null, frames;
   if (wav) {
     layout = wavLayout(new DataView(await wav.slice(0, 65536).arrayBuffer()), wav.size);
@@ -42,8 +43,9 @@ async function encode({kbps, channels, sampleRate, wav}) {
   } else frames = channels[0].length;
   const count = wav ? layout.channels : Math.min(2, channels.length);
   const encoder = new lamejs.Mp3Encoder(count, sampleRate, kbps), parts = [];
+  const first = Math.max(0, Math.min(frames, Math.floor(skip) || 0));
   let reported = 0;
-  for (let from = 0; from < frames; from += FRAMES) {
+  for (let from = first; from < frames; from += FRAMES) {
     const to = Math.min(frames, from + FRAMES);
     let left, right;
     if (wav) {
@@ -60,7 +62,7 @@ async function encode({kbps, channels, sampleRate, wav}) {
     const chunk = count === 2 ? encoder.encodeBuffer(left, right) : encoder.encodeBuffer(left);
     if (chunk.length) parts.push(chunk);
     const now = Date.now();
-    if (now - reported > 200) { reported = now; self.postMessage({type: 'progress', value: to / frames}); }
+    if (now - reported > 200) { reported = now; self.postMessage({type: 'progress', value: (to - first) / Math.max(1, frames - first)}); }
   }
   const tail = encoder.flush();
   if (tail.length) parts.push(tail);

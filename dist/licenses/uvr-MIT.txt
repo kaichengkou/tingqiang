@@ -1,0 +1,39 @@
+UVR-MDX-NET Karaoke 2（UVR_MDXNET_KARA_2）分离模型
+
+来自 Ultimate Vocal Remover（UVR）：https://github.com/Anjok07/ultimatevocalremovergui
+UVR 的核心开发者 Anjok07 和 aufr33 训练了 UVR 提供的模型（Demucs v3、v4 的四声部模型除外）。
+
+UVR 的 README 写明：UVR 的代码按 MIT 许可发布；第三方应用的开发者使用他们的模型时，
+请遵守 MIT 许可，署名 UVR 及其开发者。听腔据此在这里和 App 的「开源许可与致谢」里署名。
+
+UVR 仓库根目录的 LICENSE 文件已在 2022-12-19 删除（提交 63a4cb6）。下面的许可文本取自删除前的最后一版
+（提交 ca61edf1c0766267d5498f9a5bc704f19e394478）。
+
+听腔随程序提供的模型文件 UVR_MDXNET_KARA_2.onnx 共 52,786,726 字节，SHA-256 为
+bf32e15105a09c0f7dddd2b67346146334d6f3ecb399ed7638eba2ab07cbf5f4。UVR 按文件最后 10000×1024 字节的 MD5
+识别模型，这份文件的值是 1d64a6d2c30f709b8c9b4ce1366d96ee，与 UVR 官方 model_data.json 里卡拉 OK 模型的条目一致，
+参数也相同（compensate 1.065、dim_f 2048、dim_t 8、n_fft 5120、主声部 Instrumental）。核对于 2026-11-19。
+
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2022 Anjok07, Aufr33
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
